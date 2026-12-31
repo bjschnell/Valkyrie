@@ -171,7 +171,7 @@ export interface State {
   /** The tabs with more than one pane: `sessions` are ordered by tab (#638). */
   layouts: Pane[];
   queue: QueueItem[];
-  /** What the running sessions' work leaves on you, most urgent first (#359). */
+  /** What the running sessions' work leaves on you (#359). */
   moves: Move[];
   /** Decisions agents proposed, waiting on the human. */
   proposals: Decision[];

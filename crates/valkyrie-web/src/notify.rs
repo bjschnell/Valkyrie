@@ -1038,6 +1038,7 @@ mod tests {
 
     fn item(session: SessionId, state: AgentState, seq: u64, seen: bool) -> QueueItem {
         QueueItem {
+            holds: 0,
             session,
             name: format!("proj{session}"),
             auto_name: false,

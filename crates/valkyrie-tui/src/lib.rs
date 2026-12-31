@@ -335,7 +335,7 @@ struct App {
     daemon: Option<DaemonInfo>,
     /// The ranked attention queue, as last pushed by the daemon.
     queue: Vec<QueueItem>,
-    /// What the running sessions' work leaves on you, most urgent first, as
+    /// What the running sessions' work leaves on you, as
     /// pushed with the queue (backlog #359).
     moves: Vec<valkyrie_proto::Move>,
     sessions: Vec<SessionInfo>,
@@ -3895,8 +3895,9 @@ impl App {
         self.inbox_rows().len()
     }
 
-    /// The Inbox's rows in the order they're drawn: what waits on you by kind,
-    /// home's before the other hosts' (backlog #541) within each, then New session
+    /// The Inbox's rows in the order they're drawn: what waits on you: a low
+    /// disk or memory, the sessions and moves (`waiting_rows`), then the records by
+    /// kind, home's before the other hosts' (backlog #541) within each, then New session
     /// and the orchestrator (#687), then reports, then every session in tab order, the waiting ones too (spec: Inbox,
     /// backlog #387), each under the one whose agent started it (#668).
     fn inbox_rows(&self) -> Vec<InboxRow> {
@@ -3916,10 +3917,7 @@ impl App {
             rows.push(InboxRow::Memory);
         }
         far(&mut rows, Kind::Memory);
-        rows.extend((0..self.queue.len()).map(InboxRow::Queue));
-        far(&mut rows, Kind::Session);
-        rows.extend((0..self.moves.len()).map(InboxRow::Move));
-        far(&mut rows, Kind::Move);
+        rows.extend(self.waiting_rows());
         rows.extend(self.failed_reports().map(|r| InboxRow::Failed(r.id)));
         far(&mut rows, Kind::Failed);
         if !self.proposals.is_empty() {
@@ -3950,6 +3948,32 @@ impl App {
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.nested().iter().map(|(s, _)| InboxRow::Session(s.id)));
         rows
+    }
+
+    /// The sessions and moves waiting on you, home's and the other hosts' as one
+    /// list: what holds other work up, then sessions, then moves, each by who has
+    /// waited longest (backlog #758). On a tie home's come first.
+    fn waiting_rows(&self) -> Vec<InboxRow> {
+        use valkyrie_proto::needs_order;
+        let session = |q: &QueueItem| needs_order(q.holds, true, q.status.since_ms);
+        let a_move = |m: &valkyrie_proto::Move| needs_order(m.holds, false, m.since());
+        let queue = self.queue.iter().enumerate();
+        let moves = self.moves.iter().enumerate();
+        let mut rows: Vec<((u8, u64), InboxRow)> = queue
+            .map(|(i, q)| (session(q), InboxRow::Queue(i)))
+            .chain(moves.map(|(i, m)| (a_move(m), InboxRow::Move(i))))
+            .collect();
+        for (h, host) in self.far.hosts.iter().enumerate() {
+            let needs = &host.needs;
+            let queue = needs.queue.iter();
+            rows.extend(
+                queue.map(|q| (session(q), InboxRow::Far(h, far::Row::Session(q.session)))),
+            );
+            let moves = needs.moves.iter().enumerate();
+            rows.extend(moves.map(|(i, m)| (a_move(m), InboxRow::Far(h, far::Row::Move(i)))));
+        }
+        rows.sort_by_key(|(at, _)| *at);
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Whether the orchestrator, the one session over all the others, runs
@@ -9766,6 +9790,8 @@ impl App {
                 tail.fg(color),
             ]));
         }
+        let asks = self.queue.iter().find(|q| q.session == id);
+        lines.extend(asks.and_then(|q| holding_line(q.holds, t)));
         if let Some(parent) = work.parent {
             let (done, of) = parent.progress(&self.items);
             let lead = format!("part of #{} ", parent.number);
@@ -12076,12 +12102,27 @@ fn held_at(held: &valkyrie_proto::QuotaHeld, now_secs: u64, tz: &jiff::tz::TimeZ
     }
 }
 
+/// `said` after what it holds up (backlog #758): first, so a narrow row keeps it.
+fn holding_first(holds: u32, said: String) -> String {
+    match valkyrie_proto::holding_up(holds) {
+        Some(holding) if said.is_empty() => holding,
+        Some(holding) => format!("{holding} · {said}"),
+        None => said,
+    }
+}
+
+/// `holding up 2 pieces` on a line of its own, for a detail pane.
+fn holding_line(holds: u32, t: &Theme) -> Option<Line<'static>> {
+    valkyrie_proto::holding_up(holds).map(|h| Line::from(h.fg(t.fg)))
+}
+
 /// A move in full, for the preview.
 fn move_lines(m: &valkyrie_proto::Move, t: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(m.text.clone().fg(t.fg).bold()),
         Line::from(m.what.clone().fg(t.secondary())),
     ];
+    lines.extend(holding_line(m.holds, t));
     if m.from.len() > 1 {
         lines.push(Line::from(
             format!("said by {} sessions", m.from.len()).fg(t.muted),
@@ -12100,7 +12141,7 @@ fn move_row(
     width: usize,
     t: &Theme,
 ) -> Line<'static> {
-    let mut text = hosted(host, m.what.clone(), t);
+    let mut text = hosted(host, holding_first(m.holds, m.what.clone()), t);
     if m.from.len() > 1 {
         text.push(format!(" · {} sessions", m.from.len()).fg(t.muted));
     }
@@ -12111,7 +12152,7 @@ fn move_row(
         "●".fg(t.needs),
         &m.text,
         text,
-        age(m.last_ms, now),
+        age(m.since(), now),
         width,
         t,
     )
@@ -12189,6 +12230,8 @@ const WORDMARK: &str = " VALKYRIE";
 
 /// What an Inbox row's text keeps, in cells, beside a name too long for both.
 const INBOX_TEXT: usize = 16;
+/// The same when it starts with `holding up 2 pieces` (#758): enough for that whole.
+const HOLDING_TEXT: usize = 20;
 
 /// What a row's stage takes, in cells: the gap before it, and one for each stage.
 const STAGE_CELLS: usize = 2 + FlowStage::ALL.len();
@@ -12250,7 +12293,8 @@ fn inbox_row(
     let keep = if said == 0 {
         0
     } else {
-        said.min(INBOX_TEXT) + 2
+        let holding = text.iter().any(|s| s.content.starts_with("holding up "));
+        said.min(if holding { HOLDING_TEXT } else { INBOX_TEXT }) + 2
     };
     let name = fit(name, room.saturating_sub(keep));
     let mut left = room.saturating_sub(name.width());
@@ -12287,7 +12331,7 @@ fn inbox_queue_row(
     let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref(), q.work.as_ref())
         .or_else(|| s.summary.clone())
         .unwrap_or_default();
-    let mut text = hosted(host, said, t);
+    let mut text = hosted(host, holding_first(q.holds, said), t);
     // The supervisor's offer on a flag: `a` takes it, here only.
     if host.is_none()
         && let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref())
@@ -13812,6 +13856,7 @@ mod tests {
 
     pub(crate) fn queued(id: SessionId) -> QueueItem {
         QueueItem {
+            holds: 0,
             session: id,
             name: String::new(),
             auto_name: false,
@@ -15182,6 +15227,113 @@ mod tests {
         assert!(app.jobs_page.is_none());
         assert_eq!(app.far.hosts.len(), 1, "Needs you follows it still");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The cases the web app is tested on too (`attention.test.ts`).
+    #[tokio::test]
+    async fn needs_you_goes_by_what_it_holds_up_then_the_longest_wait() {
+        use valkyrie_proto::{HostNews, HostSaid};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-order-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, Vec::new()).await;
+        app.follow_hosts(vec!["box:7900".into()]);
+        app.on_far(HostNews {
+            entry: "box:7900".into(),
+            said: HostSaid::Linked,
+        });
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../valkyrie-proto/tests/fixtures/needs_order.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let push = |far: bool| {
+                let (mut items, mut moves) = (Vec::new(), Vec::new());
+                for (n, r) in (1..).zip(case["rows"].as_array().unwrap()) {
+                    if r["far"].as_bool().unwrap_or_default() != far {
+                        continue;
+                    }
+                    let or = |k: &str, or: &str| r[k].as_str().unwrap_or(or).to_owned();
+                    let holds = r["holds"].as_u64().unwrap_or(0) as u32;
+                    if r["session"].as_bool().unwrap_or_default() {
+                        let mut q = queued(n);
+                        q.name = or("key", "");
+                        q.status.state =
+                            serde_json::from_value(or("state", "needs_input").into()).unwrap();
+                        (q.status.since_ms, q.holds) = (r["since"].as_u64().unwrap(), holds);
+                        items.push(q);
+                    } else {
+                        let m = serde_json::json!({"kind": or("kind", "ship"), "text": r["key"],
+                            "what": "w", "door": {"to": "item", "id": n}, "from": [],
+                            "last_ms": r["since"], "since_ms": r["first"], "holds": holds});
+                        moves.push(serde_json::from_value(m).unwrap());
+                    }
+                }
+                ServerMsg::Queue {
+                    items,
+                    moves,
+                    replies: Vec::new(),
+                }
+            };
+            app.on_push(push(false)).unwrap();
+            app.on_far(HostNews {
+                entry: "box:7900".into(),
+                said: HostSaid::Push(Box::new(push(true))),
+            });
+            let far = &app.far.hosts[0].needs;
+            let name = |list: &[QueueItem], id| {
+                let q = list.iter().find(|q| q.session == id);
+                q.unwrap().name.clone()
+            };
+            let got: Vec<String> = app
+                .inbox_rows()
+                .into_iter()
+                .filter_map(|r| match r {
+                    InboxRow::Queue(i) => Some(app.queue[i].name.clone()),
+                    InboxRow::Move(i) => Some(app.moves[i].text.clone()),
+                    InboxRow::Far(_, far::Row::Session(id)) => Some(name(&far.queue, id)),
+                    InboxRow::Far(_, far::Row::Move(i)) => Some(far.moves[i].text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(serde_json::json!(got), case["want"], "{}", case["name"]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_row_says_what_it_holds_up_before_what_it_says() {
+        let t = &theme::DRACULA;
+        let text = |l: Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        let mut q = queued(1);
+        q.status.summary = Some("which port?".into());
+        q.holds = 2;
+        let row = text(inbox_queue_row(None, &q, None, 0, 0, 80, t));
+        assert!(row.contains("holding up 2 pieces · which port?"), "{row}");
+        let mut m: valkyrie_proto::Move = serde_json::from_value(serde_json::json!({
+            "kind": "merge", "text": "merge PR #7", "what": "login", "from": ["a", "b"],
+            "door": {"to": "pr", "url": "https://x/7"}, "last_ms": 600_000, "since_ms": 0, "holds": 1}))
+        .unwrap();
+        let row = text(move_row(None, &m, 7_200_000, 80, t));
+        assert!(row.contains("holding up 1 piece · login"), "{row}");
+        assert!(
+            row.trim_end().ends_with("2h"),
+            "since the first said it: {row}"
+        );
+        assert!(
+            move_lines(&m, t)
+                .into_iter()
+                .any(|l| text(l) == "holding up 1 piece")
+        );
+        // A name too long for both leaves it whole.
+        (m.text, m.holds) = ("approve the new checkout copy before Friday".into(), 2);
+        let row = text(move_row(None, &m, 0, 60, t));
+        assert!(row.contains("holding up 2 pieces"), "{row}");
+        m.holds = 0;
+        assert!(!text(move_row(None, &m, 0, 80, t)).contains("holding"));
     }
 
     /// What waits on you on another host is in Needs you (#541): a row a kind
@@ -17128,6 +17280,7 @@ mod tests {
             .map(|&i| {
                 let s = &app.sessions[i];
                 QueueItem {
+                    holds: 0,
                     session: s.id,
                     name: s.name.clone(),
                     auto_name: false,
@@ -17140,7 +17293,8 @@ mod tests {
                 }
             })
             .collect();
-        app.selected = 0;
+        // The longest waiting first: infra, migrations, then api-auth.
+        app.selected = 2;
         app.preview = Some((
             1,
             "● Running the auth tests\n  ⎿  $ cargo test -p auth\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No".into(),
@@ -17331,6 +17485,7 @@ mod tests {
                 .map(|&id| {
                     let s = app.sessions.iter().find(|s| s.id == id).unwrap();
                     QueueItem {
+                        holds: 0,
                         session: s.id,
                         name: s.name.clone(),
                         auto_name: false,
@@ -17381,7 +17536,8 @@ mod tests {
         assert!(text.contains("docs-pass") && text.contains("fixed 4 typos"));
         assert!(text.contains("Home 1") && !text.contains("asks"));
 
-        // 2. fix-login stops on a permission prompt and goes to the top.
+        // 2. fix-login, which a piece waits behind, stops on a permission prompt and
+        // goes to the top.
         set(
             &mut app,
             1,
@@ -17390,6 +17546,7 @@ mod tests {
             2,
         );
         queue(&mut app, &[1, 3]);
+        app.queue[0].holds = 1;
         app.selected = 0;
         app.preview = Some((
             1,
@@ -17746,6 +17903,8 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let mv = |kind, text: &str, door| Move {
+            since_ms: None,
+            holds: 0,
             kind,
             text: text.into(),
             what: "lifecycle 5/6".into(),

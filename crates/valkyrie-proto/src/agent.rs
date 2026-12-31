@@ -240,6 +240,9 @@ pub struct QueueItem {
     /// Where its work is, checked (`SessionInfo::work`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<crate::Work>,
+    /// How many unfinished items wait behind the one it's on (`held_up`).
+    #[serde(default, skip_serializing_if = "crate::backlog::is_zero")]
+    pub holds: u32,
 }
 
 /// A watcher's flag on an idle session: the reason the queue shows,

@@ -5,6 +5,7 @@ use valkyrie_proto::AgentStatus;
 
 fn waiting(agent: &str, state: AgentState, ask: Option<AskKind>) -> QueueItem {
     QueueItem {
+        holds: 0,
         session: 7,
         name: "proj".into(),
         auto_name: false,

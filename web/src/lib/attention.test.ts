@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { attention, bytes, diskLine, filedLine, memoryLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import cases from "../../../crates/valkyrie-proto/tests/fixtures/needs_order.json";
 import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
@@ -20,6 +21,12 @@ const item = (id: number, project: string | undefined, created: number, more: Pa
 
 const list = (w: Partial<Waiting>) =>
   attention({ queue: [], proposals: [], launches: [], items: [], ...w });
+
+interface Case {
+  name: string;
+  rows: { key: string; session?: boolean; state?: string; kind?: string; since: number; first?: number; holds?: number; far?: boolean }[];
+  want: string[];
+}
 
 describe("sessionKind", () => {
   it("files a session by what it waits on", () => {
@@ -57,14 +64,28 @@ describe("attention", () => {
     for (const a of far) if (a.kind === "decide" || a.kind === "ready" || a.kind === "job" || a.kind === "filed") expect(recordLine(a).where).toMatch(/(^| · )on box$/);
     for (const a of got) if (a.kind === "decide" && a.host === "") expect(recordLine(a).where).not.toMatch(/(^| )on /);
   });
-  it("orders Ask, Stuck, Done, Decide, Filed, Ready, oldest first within each", () => {
+  // The cases the TUI is tested on too (`needs_you_goes_by_what_it_holds_up…`).
+  for (const c of cases as Case[])
+    it(`orders sessions and moves: ${c.name} (#758)`, () => {
+      const of = (far: boolean) => {
+        const rows = c.rows.map((r, n) => ({ ...r, n })).filter((r) => !!r.far === far);
+        return {
+          queue: rows.filter((r) => r.session).map((r) => ({ ...q(r.n, (r.state ?? "needs_input") as AgentState, r.since), name: r.key, holds: r.holds })),
+          moves: rows.filter((r) => !r.session).map((r) => ({ ...mv((r.kind ?? "ship") as MoveKind, r.key, { to: "item", id: r.n }, r.since), since_ms: r.first, holds: r.holds })),
+        };
+      };
+      const got = list({ ...of(false), far: [{ host: "box", proposals: [], launches: [], items: [], ...of(true) }] });
+      expect(got.map((a) => (a.kind === "move" ? a.move.text : "item" in a ? a.item.name : a.key))).toEqual(c.want);
+    });
+
+  it("orders sessions, Decide, Filed, Ready, oldest first within each", () => {
     const got = list({
       queue: [q(1, "review_ready", 5), q(2, "needs_input", 9), q(3, "blocked", 1), q(4, "needs_input", 3)],
       proposals: [decision(7, 2)],
       launches: [offer(1, 1)],
       items: [item(10, "/r/web", 0)],
     });
-    expect(got.map((a) => a.key)).toEqual(["s4", "s2", "s3", "s1", "decide", "f/r/web", "ready"]);
+    expect(got.map((a) => a.key)).toEqual(["s3", "s4", "s1", "s2", "decide", "f/r/web", "ready"]);
   });
 
   it("folds decisions and offers to start into a row each per host, oldest first inside (#687)", () => {
@@ -116,14 +137,13 @@ describe("attention", () => {
 const mv = (kind: MoveKind, text: string, door: Door, last_ms = 0): Move => ({ kind, text, what: "w", door, from: ["k"], last_ms });
 
 describe("moves (#359)", () => {
-  it("come after the waiting sessions and before records, in the daemon's urgency order", () => {
+  it("come after the waiting sessions and before records, the longest waiting first", () => {
     const got = list({
       queue: [q(1, "needs_input", 3)],
-      // Most urgent first, whatever their age.
       moves: [mv("approve", "approve plan (doc 20)", { to: "doc", id: 20 }, 9), mv("merge", "merge PR #12", { to: "pr", url: "https://g/o/r/pull/12" }, 1)],
       proposals: [decision(7, 0)],
     });
-    expect(got.map((a) => a.key)).toEqual(["s1", "mapprove:approve plan (doc 20)", "mmerge:merge PR #12", "decide"]);
+    expect(got.map((a) => a.key)).toEqual(["s1", "mmerge:merge PR #12", "mapprove:approve plan (doc 20)", "decide"]);
     expect(waitingSessions(got)).toEqual([1]);
   });
 

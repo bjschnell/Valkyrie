@@ -937,6 +937,49 @@ mod tests {
         assert!(from_piece(), "its orchestrator is gone");
     }
 
+    /// Backlog #758: a session and a move say how many items wait behind theirs, and
+    /// one more or one fewer has the queue sent again.
+    #[tokio::test]
+    async fn what_waits_behind_an_item_is_counted_and_kept_up_to_date() {
+        let w = World::new("orchestrate-holds");
+        let r = &w.registry;
+        let (free, held) = (w.item(None, &[]), w.item(None, &[]));
+        let next = w.item(None, &[held]);
+        let (first, agent) = (w.on(free), w.on(held));
+        let ends = json!({"hook_event_name": "Stop", "last_assistant_message": "Shall I?"});
+        for s in [&first, &agent] {
+            work(s);
+            s.hook("claude", 1, ends.clone());
+            r.reclassify(s);
+        }
+        let moves = || {
+            let moves = r.compute_moves();
+            let said = moves.iter().map(|m| (m.from[0].clone(), m.holds));
+            said.collect::<Vec<_>>()
+        };
+        assert_eq!(moves(), [(agent.key(), 1), (first.key(), 0)]);
+        let sent_again = async || {
+            let changed = r.host.changed.notified();
+            r.refresh_items();
+            let soon = std::time::Duration::from_millis(500);
+            tokio::time::timeout(soon, changed).await.is_ok()
+        };
+        sent_again().await;
+        assert!(!sent_again().await, "nothing changed");
+        let last = w.item(None, &[next]);
+        assert!(sent_again().await, "one more waits");
+        assert_eq!(moves()[0], (agent.key(), 2));
+        w.ship(last);
+        assert!(sent_again().await, "one fewer");
+        assert_eq!(moves()[0], (agent.key(), 1));
+
+        agent.hook("claude", 1, json!({"hook_event_name": "StopFailure"}));
+        first.hook("claude", 1, json!({"hook_event_name": "StopFailure"}));
+        let queue = r.compute_queue();
+        let got: Vec<_> = queue.iter().map(|q| (q.session, q.holds)).collect();
+        assert_eq!(got, [(agent.id, 1), (first.id, 0)]);
+    }
+
     /// Backlog #757: every session a move in Needs you comes from shows it, and one its
     /// orchestrator has doesn't. A chat has no say in it.
     #[tokio::test]

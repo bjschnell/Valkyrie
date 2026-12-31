@@ -51,6 +51,13 @@ fn own_moves(items: &[Item]) -> Vec<valkyrie_proto::Move> {
     moves
 }
 
+/// What the counts of what's held up are read from (backlog #758), to tell when they
+/// may have changed: the unfinished items, what each comes after, and its PR.
+fn held_by(items: &[Item]) -> impl Iterator<Item = (u32, &[u32], Option<&str>)> {
+    let open = items.iter().filter(|i| !i.closed());
+    open.map(|i| (i.id, &i.blocked_by[..], i.pr.as_deref()))
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -76,7 +83,8 @@ impl Registry {
             if changed {
                 // A draft intent written or settled is a move, or no longer one, and
                 // so is a bug nobody could reproduce.
-                if own_moves(current) != own_moves(&items) {
+                if own_moves(current) != own_moves(&items) || !held_by(current).eq(held_by(&items))
+                {
                     self.host.changed.notify_one();
                 }
                 *current = Arc::new(items);

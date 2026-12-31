@@ -683,6 +683,7 @@ mod tests {
         status.seq = seq;
         status.seen = false;
         QueueItem {
+            holds: 0,
             session: id,
             name: format!("s{id}"),
             auto_name: false,
