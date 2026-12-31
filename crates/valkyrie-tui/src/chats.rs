@@ -81,12 +81,15 @@ pub(crate) struct Row {
     pub report: Option<(u64, bool)>,
     /// A personal job's live run, not a chat (backlog #529).
     pub run: bool,
+    /// When its session started, unix seconds; 0 for a search's hit.
+    pub started: u64,
 }
 
 /// What a row is, by identity, so the cursor finds it again (backlog #545).
 #[derive(Debug, Clone, PartialEq)]
 enum RowId {
-    Chat(SessionId),
+    /// A live chat's session and when it started, which its past row shares.
+    Chat(SessionId, u64),
     Past(String),
     Report(u64),
     /// A run's session and when it started, as its report names it.
@@ -97,12 +100,21 @@ impl Row {
     fn id(&self) -> Option<RowId> {
         match (&self.live, &self.past, self.report) {
             (_, _, Some((id, _))) => Some(RowId::Report(id)),
-            // A run's row is at when it started.
-            (Some((id, _)), _, _) if self.run => Some(RowId::Run(*id, self.at_ms / 1000)),
-            (Some((id, _)), _, _) => Some(RowId::Chat(*id)),
+            (Some((id, _)), _, _) if self.run => Some(RowId::Run(*id, self.started)),
+            (Some((id, _)), _, _) => Some(RowId::Chat(*id, self.started)),
             (_, Some(key), _) => Some(RowId::Past(key.clone())),
             _ => None,
         }
+    }
+
+    /// Whether this is the past row of the chat that ran as `session` from
+    /// `started`. A key ends in its session's id, and ids are used again after
+    /// a restart, so when it started has to match too.
+    fn was(&self, session: SessionId, started: u64) -> bool {
+        self.past
+            .as_ref()
+            .is_some_and(|key| key.ends_with(&format!("-{session}")))
+            && self.started.abs_diff(started) <= 1
     }
 }
 
@@ -132,6 +144,7 @@ pub(crate) fn run_rows(sessions: &[SessionInfo], reports: &[RunReport]) -> Vec<R
                 moves: Vec::new(),
                 report: None,
                 run: true,
+                started: s.created_unix,
             })
         })
         .collect();
@@ -174,6 +187,7 @@ pub(crate) fn report_rows(reports: &[RunReport]) -> Vec<Row> {
             moves: Vec::new(),
             report: Some((r.id, r.ok)),
             run: false,
+            started: r.started,
         })
         .collect()
 }
@@ -256,6 +270,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             moves: Vec::new(),
             report: None,
             run: false,
+            started: s.created_unix,
         })
         .collect();
     for p in past {
@@ -287,6 +302,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             moves: p.moved_to.clone(),
             report: None,
             run: false,
+            started: p.started_ms / 1000,
         });
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
@@ -323,6 +339,7 @@ pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row>
                 moves: Vec::new(),
                 report: None,
                 run: false,
+                started: 0,
             }
         })
         .collect()
@@ -408,8 +425,8 @@ pub(crate) struct Page {
     /// picked (backlog #530); none is this one.
     pub(crate) hosts: Vec<String>,
     pub(crate) chat_host: Option<String>,
-    /// How many live chats the past was read at: one ending reads it again.
-    pub(crate) live_at: usize,
+    /// The live chats the past was read at: one ending reads it again.
+    pub(crate) live_at: Vec<(SessionId, u64)>,
     /// A chat is being started or resumed: a second ↩ waits.
     pub(crate) starting: bool,
     /// Move to a project, open over the list (backlog #497); the app has its
@@ -446,8 +463,8 @@ impl Page {
         self.picked = None;
     }
 
-    /// Where the picked row is in `shown` now. A run that ended is its report;
-    /// one that's gone leaves the cursor where it was.
+    /// Where the picked row is in `shown` now. A run that ended is its report,
+    /// and a chat that did its past row (backlog #776); one that's gone leaves the cursor where it was.
     fn at(&self, shown: &[Row], reports: &[RunReport]) -> usize {
         let last = self.cursor.min(shown.len().saturating_sub(1));
         let Some(picked) = &self.picked else {
@@ -458,14 +475,15 @@ impl Page {
             return last;
         }
         find(picked)
-            .or_else(|| {
-                let RowId::Run(session, started) = *picked else {
-                    return None;
-                };
-                let filed = reports
-                    .iter()
-                    .find(|r| r.session == session && r.started == started)?;
-                find(&RowId::Report(filed.id))
+            .or_else(|| match *picked {
+                RowId::Run(session, started) => {
+                    let filed = reports
+                        .iter()
+                        .find(|r| r.session == session && r.started == started)?;
+                    find(&RowId::Report(filed.id))
+                }
+                RowId::Chat(session, started) => shown.iter().position(|r| r.was(session, started)),
+                _ => None,
             })
             .unwrap_or(last)
     }
@@ -1500,6 +1518,39 @@ mod tests {
         assert_eq!(
             page.keys(b"\r", &sessions, &reports, &utc),
             [Do::OpenReport(3)]
+        );
+    }
+
+    /// A picked chat that ends is its past row now, wherever that lands
+    /// (backlog #776): not another's whose session had the same id.
+    #[test]
+    fn the_picked_chat_stays_when_it_ends() {
+        let utc = TimeZone::UTC;
+        let mut page = Page {
+            past: Some(vec![past("a", 5, true, None)]),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let mut sessions = vec![
+            chat(1, 30, AgentState::Idle, true),
+            chat(2, 20, AgentState::Idle, true),
+        ];
+        sessions[1].created_unix = 500;
+        assert_eq!(page.keys(b"j\r", &sessions, &[], &utc), [Do::Attach(2)]);
+        sessions.pop();
+        let ended = |key: &str, last_ms, started_ms| {
+            let mut p = past(key, last_ms, true, None);
+            p.started_ms = started_ms;
+            p
+        };
+        page.past = Some(vec![
+            ended("500000000000-2", 40, 500_400),
+            ended("100000000000-2", 35, 100_000),
+            past("a", 5, true, None),
+        ]);
+        assert_eq!(
+            page.keys(b"\r", &sessions, &[], &utc),
+            [Do::Resume("500000000000-2".into())]
         );
     }
 

@@ -790,6 +790,9 @@ impl App {
         let mut here_at: Option<Instant> = None;
 
         while !self.quit {
+            // However the sessions were read: a chat that ended is drawn as its
+            // past row at once (backlog #776).
+            self.chats_follow().await;
             self.draw(terminal)?;
             let peek_due = self.peek_due();
             tokio::select! {
@@ -826,7 +829,6 @@ impl App {
                     });
                     self.mini_reap().await;
                     self.jobs_follow().await;
-                    self.chats_follow().await;
                     if let Some(id) = ended {
                         self.on_ended(id).await;
                     } else if queue_changed {
@@ -6424,14 +6426,15 @@ impl App {
         }
     }
 
-    fn live_chats(&self) -> usize {
+    fn live_chats(&self) -> Vec<(SessionId, u64)> {
         self.sessions
             .iter()
             .filter(|s| s.kind.is_chat() && s.exited.is_none())
-            .count()
+            .map(|s| (s.id, s.created_unix))
+            .collect()
     }
 
-    /// After a push: a chat started or ended, so the past ones again.
+    /// Before a draw: a chat started or ended, so the past ones again.
     async fn chats_follow(&mut self) {
         let live = self.live_chats();
         if self.chats_page.as_ref().is_some_and(|p| p.live_at != live) {

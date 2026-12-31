@@ -178,6 +178,40 @@ describe("the keys", () => {
     expect(picked()).toBe("job2 · done");
   });
 
+  it("keep the picked chat when it ends, and open no other while its past row isn't in", async () => {
+    const [soup, dinner, stew] = [chat(3, { name: "Soup" }), chat(4, { name: "Dinner" }), chat(5, { name: "Stew" })];
+    await open({ sessions: [soup, dinner, stew] });
+    await page.press("jj");
+    expect(picked()).toBe("Dinner");
+    page.home.answers.list = { t: "sessions", sessions: [soup, stew] };
+    await page.pass(5_000);
+    expect(listed()).toEqual(["Today", "Soup", "Stew"]);
+    expect(picked()).toBeUndefined();
+    await page.press("{Enter}");
+    expect(page.hash()).toBe("");
+    // The next read of the past ones has it, above the rest.
+    page.home.answers.history = { t: "history", sessions: [past("1-4", "Dinner", NOON, { started_ms: NOON - 600_000 })] };
+    page.home.answers.list = { t: "sessions", sessions: [soup] };
+    await page.pass(5_000);
+    expect(listed()).toEqual(["Today", "Dinner", "Soup"]);
+    expect(picked()).toBe("Dinner");
+    await page.press("{Enter}");
+    expect(page.hash()).toBe("#/chat/p/1-4");
+  });
+
+  it("go on from where an ended chat was", async () => {
+    const [soup, dinner, stew] = [chat(3, { name: "Soup" }), chat(4, { name: "Dinner" }), chat(5, { name: "Stew" })];
+    for (const [key, name] of [["j", "Stew"], ["k", "Soup"]]) {
+      await open({ sessions: [soup, dinner, stew] });
+      await page.press("jj");
+      page.home.answers.list = { t: "sessions", sessions: [soup, stew] };
+      await page.pass(5_000);
+      await page.press(key);
+      expect(picked()).toBe(name);
+      closePage();
+    }
+  });
+
   it("start a chat with n, from an open one too", async () => {
     await open({ sessions: [chat(1)] });
     await page.press("n");
