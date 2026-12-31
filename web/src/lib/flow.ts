@@ -3,7 +3,7 @@
 // on its own is one branch, and every branch runs through the same four stages.
 import type { Item, PieceReview, QueueItem, SessionInfo, Stage, WatchedPr } from "../proto";
 import { movedOn } from "./tiles";
-import { agentFiled, features, itemNo, kept, lane, liveSession, order, refFrom, rowState, waitingOn, type Stands } from "./backlog";
+import { agentFiled, features, kept, lane, liveSession, order, refFrom, rowState, waitingOn, type Stands } from "./backlog";
 
 /** Finished pieces a feature still draws; the rest are a count. */
 export const FINISHED_DRAWN = 3;
@@ -165,7 +165,7 @@ function panel(kind: Panel["kind"], root: Item, items: Item[], seen: Seen): Pane
 export function aheadWord(i: Item, items: Item[]): string {
   if (i.status === "proposed") return "To accept";
   const waits = waitingOn(i, items);
-  const after = waits.map((id) => `#${itemNo(items, id)}`).join(", ");
+  const after = waits.map((id) => refFrom(i, id, items)).join(", ");
   if (kept(i)) return after ? `Yours, after ${after}` : "Yours";
   return after ? `After ${after}` : "Next";
 }
@@ -405,5 +405,5 @@ export function handoverUnstarted(i: Item, items: Item[]): string {
   if (i.status === "proposed") return "Waits for you to accept it";
   if (kept(i)) return KEPT_DOES;
   const waits = waitingOn(i, items);
-  return waits.length ? `Starts an agent after ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "Starts an agent on it";
+  return waits.length ? `Starts an agent after ${waits.map((id) => refFrom(i, id, items)).join(", ")}` : "Starts an agent on it";
 }

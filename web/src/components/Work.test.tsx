@@ -36,7 +36,7 @@ async function open({ items = [...FEATURE, ALONE], sessions = SESSIONS, size = "
   await page.show(<Work tab="flow" />);
 }
 const feature = (name = "Feature: Pairing") => screen.getByRole("region", { name });
-const branch = (title: string) => screen.getByRole("button", { name: new RegExp(`^#\\d+.* ${title}\\. `) });
+const branch = (title: string) => screen.getByRole("button", { name: new RegExp(`^\\w*#\\d+.* ${title}\\. `) });
 const picked = () => document.querySelector<HTMLElement>(".flow .picked")?.dataset.item ?? null;
 const sheet = () => screen.queryByRole("dialog");
 
@@ -49,13 +49,13 @@ afterEach(() => {
 describe("what's in flight", () => {
   it("shows a feature's pieces, each at its stage, and items on their own", async () => {
     await open({ prs: [{ url: PR(9), project: "/r/api", state: "green", detail: "" }] });
-    expect(branch("Codes").getAttribute("aria-label")).toBe("#2 Codes. In progress. Running 5m, tests 4/9");
+    expect(branch("Codes").getAttribute("aria-label")).toBe("api#2 Codes. In progress. Running 5m, tests 4/9");
     expect(branch("Codes").textContent).toContain("claude · coder");
     expect(branch("Screen").getAttribute("aria-label")).toMatch(/PR open\. You: merge PR #9$/);
     expect(branch("Keys").getAttribute("aria-label")).toContain("Shipped");
     expect(document.querySelector(".flow-tally")!.textContent).toBe("1 needs you1 running");
     const todo = within(screen.getByRole("list", { name: "Not started" })).getAllByRole("button").map((b) => b.textContent);
-    expect(todo).toEqual(["Yours#6Words", "After #2#5Docs"]);
+    expect(todo).toEqual(["Yoursapi#6Words", "After #2api#5Docs"]);
     expect(within(screen.getByRole("region", { name: "On their own" })).getAllByRole("button")).toHaveLength(1);
     expect(branch("Login loops").getAttribute("aria-label")).toContain("You: Which port?");
   });

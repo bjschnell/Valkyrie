@@ -292,6 +292,11 @@ export function tree<T extends { item: Item }>(rows: T[]): (T & { depth: number 
 /** What an item is called in a list of several repositories: `api#2`, or `#2`. */
 export const itemRef = (item: Item) => `${item.project ? base(item.project) : ""}#${item.number}`;
 
+/** What an item is called with `repo` on screen (`null`: all of `count`): its bare number
+ * while that names one item, else with its repository (#754). */
+export const itemRefIn = (item: Item, repo: RepoFilter, count: number) =>
+  (repo === null ? count > 1 : !inRepo(item, repo)) ? itemRef(item) : `#${item.number}`;
+
 /** Where work under way stands, as Flow has it (`stands` in flow.ts), with the
  * supervisor's reason when that's what blocks it (`CI red on PR #41: …`). */
 export interface Stands {

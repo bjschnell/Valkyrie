@@ -47,6 +47,9 @@ export function useFlow(repo: RepoFilter, shown: boolean): { panels: Panel[]; gr
   }, [items, sessions, boot, queue, prs, repo]);
 }
 
+/** What an item is called on this screen: `#1`, or `api#1` (`itemRefIn`). */
+export type NameOf = (item: Item) => string;
+
 /** What j/k steps through: each feature's orchestrator, then its branches. */
 export const flowRows = (panels: Panel[]): { item: Item; panel: Panel; head: boolean }[] =>
   panels.flatMap((panel) => [
@@ -69,7 +72,7 @@ export function openFlow(item: Item, session: number | undefined, host: string):
  * circle a branch is at has a color and an icon, and it spins only while an
  * agent's turn is running.
  */
-export function Flow({ panels, cur, onStart }: { panels: Panel[]; cur: number | null; onStart: (p: Panel) => void }) {
+export function Flow({ panels, cur, name, onStart }: { panels: Panel[]; cur: number | null; name: NameOf; onStart: (p: Panel) => void }) {
   const features = panels.filter((p) => p.kind !== "single");
   const singles = panels.filter((p) => p.kind === "single");
   const at = cur === null ? null : (flowRows(panels)[cur]?.item.id ?? null);
@@ -84,7 +87,7 @@ export function Flow({ panels, cur, onStart }: { panels: Panel[]; cur: number | 
   return (
     <div className="flow">
       {features.map((p) => (
-        <FeaturePanel key={p.root.id} panel={p} at={at} onStart={() => onStart(p)} />
+        <FeaturePanel key={p.root.id} panel={p} at={at} name={name} onStart={() => onStart(p)} />
       ))}
       {singles.length > 0 && (
         <section aria-labelledby="flow-alone">
@@ -95,7 +98,7 @@ export function Flow({ panels, cur, onStart }: { panels: Panel[]; cur: number | 
             {singles.map((p) => (
               <div className="flow-panel" key={p.root.id}>
                 <StageNames />
-                <BranchRow branch={p.branches[0]} picked={at === p.root.id} />
+                <BranchRow branch={p.branches[0]} name={name} picked={at === p.root.id} />
               </div>
             ))}
           </div>
@@ -105,7 +108,7 @@ export function Flow({ panels, cur, onStart }: { panels: Panel[]; cur: number | 
   );
 }
 
-function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null; onStart: () => void }) {
+function FeaturePanel({ panel, at, name, onStart }: { panel: Panel; at: number | null; name: NameOf; onStart: () => void }) {
   const host = usePicked();
   const items = useApp((s) => itemsOn(s, host));
   const { root, branches, orchestrator, finished, unstarted } = panel;
@@ -115,7 +118,7 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
   return (
     <section className="flow-panel" aria-label={`${led ? "Feature" : "Chain"}: ${root.title}`}>
       <header className="flow-head">
-        <span className="flow-num">#{root.number}</span>
+        <span className="flow-num">{name(root)}</span>
         <h2>{root.title}</h2>
         <span className="flow-tally">
           {tally(panel).map((t) => (
@@ -135,7 +138,7 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
           <div className="flow-branches">
             <StageNames />
             {branches.map((b) => (
-              <BranchRow key={b.item.id} branch={b} picked={!(led && b.item.id === root.id) && at === b.item.id} />
+              <BranchRow key={b.item.id} branch={b} name={name} picked={!(led && b.item.id === root.id) && at === b.item.id} />
             ))}
           </div>
         )}
@@ -146,7 +149,7 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
             <li key={i.id}>
               <button onClick={() => openFlow(i, undefined, host)}>
                 <span className="flow-todo-word">{aheadWord(i, items)}</span>
-                <span className="flow-num">#{i.number}</span>
+                <span className="flow-num">{name(i)}</span>
                 <span className="flow-title">{i.title}</span>
               </button>
             </li>
@@ -205,7 +208,7 @@ const StageNames = () => (
   </div>
 );
 
-function BranchRow({ branch: b, picked }: { branch: Branch; picked: boolean }) {
+function BranchRow({ branch: b, name, picked }: { branch: Branch; name: NameOf; picked: boolean }) {
   const now = useApp((s) => s.now);
   const host = usePicked();
   const line = flowLine(b, (t) => age(t, now));
@@ -214,12 +217,12 @@ function BranchRow({ branch: b, picked }: { branch: Branch; picked: boolean }) {
     <button
       className={`flow-branch ${picked ? "picked" : ""}`}
       data-item={b.item.id}
-      aria-label={`#${b.item.number}${kept(b.item) ? ", yours," : ""} ${b.item.title}. ${STAGES[b.stage]}. ${line}`}
+      aria-label={`${name(b.item)}${kept(b.item) ? ", yours," : ""} ${b.item.title}. ${STAGES[b.stage]}. ${line}`}
       onClick={() => openFlow(b.item, b.session?.id, host)}
     >
       <span className="flow-name">
         <span className="flow-num">
-          #{b.item.number}
+          {name(b.item)}
           {kept(b.item) && " yours"}
         </span>
         <span className="flow-title">{b.item.title}</span>
@@ -298,7 +301,7 @@ const lastAgent = () => {
 
 /** What Start asks first (#538): each piece as it is, and what the orchestrator
  * does with it, so starting one on work under way holds no surprise. */
-export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: () => void }) {
+export function StartOrchestrator({ panel, name, onClose }: { panel: Panel; name: NameOf; onClose: () => void }) {
   const host = usePicked();
   const items = useApp((s) => itemsOn(s, host));
   const dialog = useRef<HTMLDialogElement>(null);
@@ -340,7 +343,7 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
     >
       <div className="keys-box">
         <h2 className="keys-title" id="flow-start-title">
-          Start a feature orchestrator on #{root.number}
+          Start a feature orchestrator on {name(root)}
         </h2>
         <div className="keys-body">
           <p className="flow-start-about">
@@ -348,10 +351,10 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
           </p>
           <ul className="flow-start-list">
             {going.map((b) => (
-              <Piece key={b.item.id} item={b.item} state={b.state} does={handover(b)} />
+              <Piece key={b.item.id} item={b.item} name={name} state={b.state} does={handover(b)} />
             ))}
             {panel.unstarted.map((i) => (
-              <Piece key={i.id} item={i} state="ahead" does={handoverUnstarted(i, items)} />
+              <Piece key={i.id} item={i} name={name} state="ahead" does={handoverUnstarted(i, items)} />
             ))}
           </ul>
           <ReviewsCheck on={reviews ?? reviewed ?? false} disabled={busy || reviewed === null} onPick={setReviews} />
@@ -381,11 +384,11 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
   );
 }
 
-const Piece = ({ item, state, does }: { item: Item; state: FlowState | "ahead"; does: string }) => (
+const Piece = ({ item, name, state, does }: { item: Item; name: NameOf; state: FlowState | "ahead"; does: string }) => (
   <li>
     <Node state={state} size={24} />
     <span>
-      <span className="flow-num">#{item.number}</span> <strong>{item.title}</strong>
+      <span className="flow-num">{name(item)}</span> <strong>{item.title}</strong>
       <span className="flow-start-does">{does}</span>
     </span>
     <Whose item={item} />

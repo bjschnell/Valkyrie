@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { allFeatures, boardStep, featureFinished, inRepo } from "../lib/backlog";
+import { allFeatures, boardStep, featureFinished, inRepo, itemRefIn } from "../lib/backlog";
 import { itemHash } from "../lib/routes";
 import { tileKey } from "../lib/tiles";
 import { usePageKeys } from "../lib/pageKeys";
+import type { Item } from "../proto";
 import { itemsOn, useApp } from "../store";
 import { ItemCard, LANES_SIDE, RepoPicker, useRepoFilter } from "./Backlog";
 import { Features, useFeatures } from "./Features";
@@ -57,6 +58,7 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
     // Only as the address changes: a repository picked after it wins.
   }, [addressed?.id]);
 
+  const name = (i: Item) => itemRefIn(i, repo, choices.length);
   // What's under way, by stage, every kind of it.
   const { panels, groups } = useFlow(repo, flowView);
   const inFlow = useMemo(() => flowRows(panels), [panels]);
@@ -155,9 +157,9 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
             </div>
           )}
           {featView && <Features at={features} side={side} card={(p) => <ItemCard key={p.item.id} depth={0} {...p} />} />}
-          {flowView && asTiles && <FlowTiles groups={groups} at={tile} />}
-          {flowView && !asTiles && <Flow panels={panels} cur={cur} onStart={(p) => setStarting(p.root.id)} />}
-          {toStart && <StartOrchestrator panel={toStart} onClose={() => setStarting(null)} />}
+          {flowView && asTiles && <FlowTiles groups={groups} at={tile} name={name} />}
+          {flowView && !asTiles && <Flow panels={panels} cur={cur} name={name} onStart={(p) => setStarting(p.root.id)} />}
+          {toStart && <StartOrchestrator panel={toStart} name={name} onClose={() => setStarting(null)} />}
           {(featView ? features.open !== null : (asTiles ? flat : inFlow).length > 0) && side && (
             <p className="lane-keys">
               <span>

@@ -9526,6 +9526,7 @@ html.with-tabs .composer-phone {
   }
 }
 .flow-tile-name,
+.flow-tile-repo,
 .flow-tile-says > * {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9534,6 +9535,11 @@ html.with-tabs .composer-phone {
 .flow-tile-name {
   font: var(--type-mono);
   color: var(--soft);
+}
+.flow-tile-repo {
+  grid-column: 1 / -1;
+  font: var(--type-label);
+  color: var(--muted);
 }
 .flow-tile-says {
   display: flex;
