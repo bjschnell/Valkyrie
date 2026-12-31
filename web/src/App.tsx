@@ -26,6 +26,7 @@ import { useSectionKeys } from "./lib/sectionKeys";
 import { showNeeds, showPage } from "./lib/badge";
 import { findItem, itemAddress } from "./lib/itemLink";
 import { pageName } from "./lib/pageName";
+import { OriginContext, stamp, stamped, type Origin } from "./lib/origin";
 import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
 import { needsCount, unblocking, waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
@@ -39,7 +40,7 @@ import { Shortcuts } from "./components/Shortcuts";
 import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
-import { Rail, TabBar, type NavKey } from "./components/Nav";
+import { Rail, TabBar, WORK_TABS, type NavKey } from "./components/Nav";
 import { close, connect, findSession, itemsOn, open, pickHost, pickJobsHost, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
@@ -166,6 +167,25 @@ function navKey(r: Route): NavKey | null {
   }
 }
 
+/** A session's page, or its changes: what's opened from somewhere. */
+const onSession = (r: Route) => r.page === "session" || r.page === "review";
+
+/** The page a session is opened from (#749), `left` its address: null for Home. */
+function originOf(from: Route, left: string): Origin | null {
+  const section = navKey(from);
+  if (section === null || section === "inbox") return null;
+  const s = useApp.getState();
+  if (from.page === "item") {
+    const item = itemsOn(s, from.host).find((i) => i.id === from.id);
+    // Not back to a blank form, nor one that's done with: the board, or the item to read.
+    if (!item) return { hash: HASH.backlog, label: "Backlog", section, direct: left === HASH.backlog };
+    const hash = itemAddress(item, itemsOn(s, from.host), from.host);
+    return { hash, label: `#${item.number}`, section, direct: left === hash };
+  }
+  const tab = from.page === "work" ? WORK_TABS.find((t) => t.hash === HASH[from.tab === "flow" ? "flow" : "features"]) : undefined;
+  return { hash: left, label: tab?.label ?? pageName(from, s, left), section, direct: true };
+}
+
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
 const TOP = new Set<Route["page"]>(["inbox", "chat", "watch", "backlog", "work", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings", "connections"]);
@@ -180,6 +200,9 @@ export function App() {
   const token = useApp((s) => s.token);
   const status = useApp((s) => s.status);
   const [raw, setAt] = useState(route);
+  // Where the open session was opened, when that wasn't Home (#749).
+  const [origin, setOrigin] = useState<Origin | null>(null);
+  const originRef = useRef(origin);
   // An item's address has its number (#725): which item that is, its host's items say.
   // Once known it stays, if the item then moves to another repository and number.
   const named = useApp((s) => (raw.page === "item" && raw.ref ? (findItem(raw.ref, itemsOn(s, raw.host))?.id ?? 0) : 0));
@@ -228,14 +251,30 @@ export function App() {
   const followed = useRef<{ pending: number | null; id: number | null }>({ pending: null, id: null });
 
   useEffect(() => {
-    const onHash = () => {
+    // A session the app loads on goes back to Home, and says so if you come to it again.
+    if (onSession(atRef.current)) stamp(null);
+    const onHash = (e: HashChangeEvent) => {
       const next = route();
       const from = atRef.current;
+      let opened: Origin | null = null;
+      if (onSession(next)) {
+        const kept = stamped();
+        // From one session to the next, or to its changes, it's still where you opened the first.
+        if (kept !== undefined) opened = kept;
+        else if (onSession(from)) opened = originRef.current && { ...originRef.current, direct: false };
+        else opened = originOf(from, new URL(e.oldURL).hash);
+        if (kept === undefined) stamp(opened);
+      }
+      originRef.current = opened;
+      const show = () => {
+        setAt(next);
+        setOrigin(opened);
+      };
       // Any other move (a click, a chord, Back) is yours, and ends the following.
       const f = followed.current;
       f.id = next.page === "session" && next.id === f.pending ? f.pending : null;
       f.pending = null;
-      const swap = () => flushSync(() => setAt(next));
+      const swap = () => flushSync(show);
       // A transition between pages, for a tap or a click. A move a key made
       // (g i, Enter, Alt+J/K) is instant (#198); so is one on a device asking
       // for less motion, and stepping between sessions.
@@ -247,7 +286,7 @@ export function App() {
         // The board stays put while an item opens beside it (#723).
         (wideRef.current && onBoard(from) && onBoard(next))
       ) {
-        setAt(next);
+        show();
         return;
       }
       const d = depth(next) - depth(from);
@@ -307,7 +346,7 @@ export function App() {
   // its transcript (Chats). In place: Back must not land on it again.
   const gone = useApp((s) => s.openGone && at.page === "session" && s.openId === at.id && s.openHost === at.host);
   useEffect(() => {
-    if (gone) location.replace("#/");
+    if (gone) location.replace(originRef.current?.hash ?? "#/");
   }, [gone]);
   // The chords and following the queue go by home's sessions: another host's
   // open session is none of theirs.
@@ -476,7 +515,7 @@ export function App() {
   }, [rail, tabs, at.page]);
   const chrome = (
     <>
-      {rail && <Rail at={navKey(at)} />}
+      {rail && <Rail at={origin?.section ?? navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
       {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "check-up" ? "decision-review" : at.page === "item" && wide && at.id !== null && !at.edit ? "backlog" : at.page} onClose={closeSheet} />}
@@ -490,7 +529,8 @@ export function App() {
   // Beside the list with nothing picked: the home composer (#275), at `#/new`, or on
   // the bare Inbox when nothing waits.
   const home = wide && (at.page === "new" || at.page === "start" || (at.page === "inbox" && !waiting && !topRecord));
-  if (wide && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
+  // A session opened from another section has the width to itself (#749).
+  if (wide && !origin && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
     return (
       <>
         <div className="split">
@@ -522,7 +562,7 @@ export function App() {
     );
   }
   return (
-    <>
+    <OriginContext value={origin}>
       {(at.page === "inbox" || at.page === "start") && <Inbox />}
       {at.page === "start" && <StartAgents />}
       {at.page === "new" && <Launcher />}
@@ -548,10 +588,10 @@ export function App() {
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
       {at.page === "item" && <ItemPage key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} edit={at.edit ?? false} />}
       {at.page === "session" && <SessionView id={at.id} host={at.host} />}
-      {at.page === "review" && <ReviewView id={at.id} host={at.host} />}
+      {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "run" && <ReviewRun />}
       {at.page === "watch" && <Watch />}
       {chrome}
-    </>
+    </OriginContext>
   );
 }

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { bootOn, closeOut, itemsOn, sessionsOn, useApp } from "../store";
 import { HOME } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
+import { leaveClosed, useOrigin } from "../lib/origin";
 import { sessionWork, workLeft, workTally } from "../lib/backlog";
 import { flagsIn, workState } from "../lib/flow";
 import { closeOut as offered } from "../lib/wrap";
@@ -130,6 +131,7 @@ function pieceCount(parent: Item, items: Item[]): string {
  * return its item to the backlog, or close anyway (a second tap). */
 function CloseOutBar({ session, host }: { session: SessionInfo; host: string }) {
   const offer = offered(session.status.state, session.work);
+  const origin = useOrigin();
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!offer) return null;
@@ -137,7 +139,7 @@ function CloseOutBar({ session, host }: { session: SessionInfo; host: string }) 
     setBusy(true);
     void closeOut(session.id, act, host).then((ok) => {
       setBusy(false);
-      if (ok && act !== "continue") location.hash = "#/";
+      if (ok && act !== "continue") leaveClosed(origin);
     });
   };
   if (offer.kind === "clear") {

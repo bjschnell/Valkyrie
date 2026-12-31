@@ -332,6 +332,129 @@ describe("an item's address (#725)", () => {
   });
 });
 
+describe("where a session was opened (#749)", () => {
+  const LOGIN = item(483, { number: 461, project: "/r/valkyrie", title: "Login loops", sessions: [1] });
+  const backTo = (name: string) => screen.queryByRole("button", { name: `Back to ${name}` });
+  const from = async (at: string, setup: Setup = {}) => {
+    await open({ sessions: [agent(1), agent(2), agent(3)], queue: [waits(2)], at, ready: (p) => void (p.home.answers.items = { t: "items", items: [LOGIN] }), ...setup });
+    await page.push(page.home, { t: "items", items: [LOGIN] });
+    await settle();
+    await go("#/s/1");
+  };
+
+  // Its address, what Back calls it, the section lit.
+  const comesBack = async (at: string, label: string, lit: string) => {
+    for (const leave of [() => page.click(`Back to ${label}`), () => page.press("q")]) {
+      await from(at);
+      expect(document.querySelector(".split")).toBeNull();
+      expect(document.querySelector(".page.session")).toBeTruthy();
+      expect(section()).toBe(lit);
+      expect(backTo(label)!.textContent).toBe(label);
+      await leave();
+      await settle();
+      expect([page.hash(), section()]).toEqual([at, lit]);
+      closePage();
+    }
+  };
+  it("from Flow", () => comesBack("#/work", "Flow", "Work"));
+  it("from Features", () => comesBack("#/work/features/483", "Features", "Work"));
+  it("from Watch", () => comesBack("#/work/watch", "Watch", "Work"));
+  it("from Backlog", () => comesBack("#/backlog", "Backlog", "Backlog"));
+  it("from an item", () => comesBack("#/backlog/valkyrie/461", "#461", "Backlog"));
+  it("from any other section", async () => {
+    await comesBack("#/jobs", "Jobs", "Jobs");
+    await comesBack("#/memory/skills", "Skills", "Memory");
+    await comesBack("#/history/reports", "Reports", "History");
+  });
+
+  it("from a new item's form goes to the board, not a blank form", async () => {
+    await from("#/backlog/new");
+    await page.click("Back to Backlog");
+    await settle();
+    expect(page.hash()).toBe("#/backlog");
+  });
+
+  it("from Home keeps the list beside it, and goes Home", async () => {
+    await from("#/new");
+    expect(pane()!.querySelector(".session")).toBeTruthy();
+    expect(section()).toBe("Home");
+    await page.press("q");
+    expect(page.hash()).toBe("#/");
+  });
+
+  it("isn't known on a link straight to it, or after a reload", async () => {
+    await open({ sessions: [agent(1)], at: "#/s/1" });
+    expect(pane()!.querySelector(".session")).toBeTruthy();
+    closePage();
+    await from("#/work");
+    const { stamped } = await import("./lib/origin");
+    expect(stamped()?.label).toBe("Flow");
+    // The browser keeps the entry's state over a reload; the app that reads it is new.
+    const state = history.state;
+    closePage();
+    vi.resetModules();
+    history.replaceState(state, "", "#/s/1");
+    expect((await import("./lib/origin")).stamped()).toBeUndefined();
+    await open({ sessions: [agent(1)], at: "#/s/1" });
+    expect(section()).toBe("Home");
+    await page.press("q");
+    expect(page.hash()).toBe("#/");
+  });
+
+  it("holds while you step between sessions and read the changes", async () => {
+    await from("#/work");
+    page.http["/api/review/2"] = { body: { root: "/r", branch: "fix-login", files: [], omitted: 0 } };
+    await act(async () => location.replace("#/s/2"));
+    await settle();
+    await go("#/s/2/review");
+    expect([document.querySelector(".split"), section()]).toEqual([null, "Work"]);
+    await page.click("Back");
+    await settle();
+    await page.click("Back to Flow");
+    await settle();
+    expect(page.hash()).toBe("#/work");
+  });
+
+  it("stays with each session in the browser's history", async () => {
+    await from("#/work");
+    const flow = history.state;
+    await go("#/");
+    await go("#/s/3");
+    const home = history.state;
+    // As the browser's Back and Forward do: the address, and what was kept on its entry.
+    const step = async (hash: string, state: unknown) => {
+      history.replaceState(state, "", hash);
+      await act(async () => void window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: `${location.origin}/#/work`, newURL: location.href })));
+      await settle();
+    };
+    await step("#/s/1", flow);
+    expect(backTo("Flow")).toBeTruthy();
+    await step("#/s/3", home);
+    expect(backTo("Flow")).toBeNull();
+    expect(section()).toBe("Home");
+  });
+
+  it("is where you land once it's closed, or ends by itself", async () => {
+    await from("#/work");
+    await page.click("Session menu");
+    await page.click("Close", "menuitem");
+    await page.click(/Tap again/, "menuitem");
+    await settle();
+    expect(page.hash()).toBe("#/work");
+    closePage();
+    await from("#/work");
+    page.store.useApp.setState({ openGone: true });
+    await settle();
+    expect(page.hash()).toBe("#/work");
+  });
+
+  it("leaves a phone's Back as it was", async () => {
+    await from("#/work", { size: "phone" });
+    expect(backTo("Flow")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+  });
+});
+
 describe("a session that ended", () => {
   it("takes its page with it once it leaves the list", async () => {
     await open({ size: "desktop", sessions: [agent(1)], at: "#/s/1" });
