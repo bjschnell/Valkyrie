@@ -753,6 +753,21 @@ describe("the keys that work anywhere", () => {
     expect(page.hash()).toBe("#/s/4");
   });
 
+  it("a phone goes through them with Skip (#761)", async () => {
+    const needs = { stand: "needs_you", status: { state: "idle" } };
+    await open({ size: "phone", at: "#/s/2", sessions: [agent(1), agent(2, needs), agent(3, needs)] });
+    await page.push(page.home, { t: "queue", items: [], moves: [move([2], NOON - 9), move([3], NOON - 5)] });
+    expect(page.text()).toContain("Then s3");
+    await page.user.click(screen.getByRole("button", { name: "Skip" }));
+    await settle();
+    expect(page.hash()).toBe("#/s/3");
+    expect(page.text()).toContain("Last one");
+    await page.user.click(screen.getByRole("button", { name: "Skip" }));
+    await settle();
+    expect(page.hash()).toBe("#/everyone");
+    expect(page.text()).toContain("You skipped 2. They still need you.");
+  });
+
   it("Alt+N ends with nothing needing you once all are answered, and Alt+H goes home", async () => {
     await open({ size: "desktop", sessions: [agent(1), agent(3)], queue: [waits(3)] });
     await alt("n", "KeyN");

@@ -253,6 +253,9 @@ export interface State {
   /** The session (`sessionKey`) you last answered with a button, until something is typed
    * there: the pane may then move on (#760). */
   pressed: string | null;
+  /** The session you last sent something (`sessionKey`), a button's answer or what you
+   * typed, and when: what its catch-up calls answered (#761). */
+  replied: { key: string; at: number } | null;
   /** `action`: a button on it, such as Undo; the toast stays longer. A backlog
    * proposal's (#194) has `actions` (Accept, Decline), `open` for a tap on its
    * text, and its own `ms`. */
@@ -321,6 +324,7 @@ export const useApp = create<State>(() => ({
   prompts: {},
   answering: {},
   pressed: null,
+  replied: null,
   toast: null,
   focusItem: null,
   askPicked: null,
@@ -1251,11 +1255,15 @@ export function closePast(): void {
   if (get().openId === null || get().openHost !== was.host) connOf(was.host)?.send({ t: "chat", session: null });
 }
 
+/** The terminal's own word that it has the keyboard, or hasn't: `ESC [ I`, `ESC [ O`. */
+const isFocusReport = (data: number[]) => data.length === 3 && data[0] === 0x1b && data[1] === 0x5b && (data[2] === 0x49 || data[2] === 0x4f);
+
 /** Bytes for `session` on `host`; the open session's host unless said. */
 function input(session: SessionId, data: number[], host: string = get().openHost): boolean {
   const ok = connOf(host)?.send({ t: "input", session, data }) ?? false;
   // An answer's own keys go through here too: it says it was a button's after them.
   if (get().pressed === sessionKey(session, host)) set({ pressed: null });
+  if (ok && !isFocusReport(data)) set({ replied: { key: sessionKey(session, host), at: Date.now() } });
   if (!ok) toast("not connected; nothing was sent");
   return ok;
 }
@@ -2495,7 +2503,7 @@ export async function takeStep(
   try {
     const reply = await c.request({ t: "take_step", session, seq, action });
     if (reply.t === "step_taken") toast(reply.said);
-    set({ pressed: sessionKey(session, host) });
+    set({ pressed: sessionKey(session, host), replied: { key: sessionKey(session, host), at: Date.now() } });
     return true;
   } catch (e) {
     toast((e as Error).message);

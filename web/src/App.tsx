@@ -30,7 +30,7 @@ import { pageName } from "./lib/pageName";
 import { OriginContext, stamp, stamped, takeLed, type Origin } from "./lib/origin";
 import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
 import { needsCount, unblocking } from "./lib/attention";
-import { atWork, needing, nobody, step, type Run } from "./lib/needing";
+import { atWork, needing, nobody, step, UpNextContext, type Run } from "./lib/needing";
 import { follow, typingIn } from "./lib/follow";
 import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
@@ -383,6 +383,31 @@ export function App() {
   const kept = useRef<number[]>([]);
   const attnNow = useRef(attn);
   attnNow.current = attn;
+  /** Where Alt+N goes from here, with everyone shown so far. */
+  const nextNeeding = () => {
+    const here = seen.current.open;
+    // The one you're on counts as shown from here on, blocked and read or not.
+    const known = here === null ? kept.current : [...new Set([...kept.current, here])];
+    return { here, known, next: step(needingRun.current, here, needing(attnNow.current, useApp.getState().sessions, known)) };
+  };
+  const goNeeding = () => {
+    const { here, known, next } = nextNeeding();
+    needingRun.current = next.to === "session" ? next.run : null;
+    if (next.to === "nowhere") return toast(nobody(next.here, atWork(useApp.getState().sessions).length));
+    kept.current = next.to === "session" ? [...new Set([...known, next.run.at])] : known;
+    if (next.to === "end") setRan({ shown: next.shown, kept: kept.current });
+    const hash = next.to === "end" ? HASH.everyone : `#/s/${next.run.at}`;
+    // Stepping is one place in the browser's history, as below.
+    if (here !== null || atRef.current.page === "everyone") location.replace(hash);
+    else location.hash = hash;
+  };
+  const goNow = useRef(goNeeding);
+  goNow.current = goNeeding;
+  // The same for a button, which says who that is (#761).
+  useApp((s) => s.sessions);
+  const { next } = nextNeeding();
+  const upTo: number | "end" | null = next.to === "session" ? next.run.at : next.to === "end" ? "end" : null;
+  const upNext = useMemo(() => ({ to: upTo, go: () => goNow.current() }), [upTo]);
   useEffect(() => showNeeds(paired ? needs : 0), [paired, needs]);
   const name = useApp((s) => pageName(at, s, location.hash));
   useEffect(() => showPage(paired ? name : null), [paired, name]);
@@ -407,21 +432,7 @@ export function App() {
       // The browser has uses for some of these (Alt+1 is its first tab on Linux).
       e.preventDefault();
       const { sessions } = useApp.getState();
-      if (pressed.go === "needs") {
-        const here = seen.current.open;
-        // The one you're on counts as shown from here on, blocked and read or not.
-        const known = here === null ? kept.current : [...new Set([...kept.current, here])];
-        const next = step(needingRun.current, here, needing(attnNow.current, sessions, known));
-        needingRun.current = next.to === "session" ? next.run : null;
-        if (next.to === "nowhere") return toast(nobody(next.here, atWork(sessions).length));
-        kept.current = next.to === "session" ? [...new Set([...known, next.run.at])] : known;
-        if (next.to === "end") setRan({ shown: next.shown, kept: kept.current });
-        const hash = next.to === "end" ? HASH.everyone : `#/s/${next.run.at}`;
-        // Stepping is one place in the browser's history, as below.
-        if (here !== null || atRef.current.page === "everyone") location.replace(hash);
-        else location.hash = hash;
-        return;
-      }
+      if (pressed.go === "needs") return goNow.current();
       if (pressed.go === "home" && atRef.current.page === "everyone") {
         location.hash = HASH.inbox;
         return;
@@ -569,7 +580,7 @@ export function App() {
   // A session opened from another section has the width to itself (#749).
   if (wide && !origin && (at.page === "inbox" || at.page === "everyone" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
     return (
-      <>
+      <UpNextContext value={upNext}>
         <div className="split">
           <Inbox beside={shownId === null ? null : sessionKey(shownId, shownHost)} run={at.page === "run"} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
           <div className="split-pane">
@@ -587,7 +598,7 @@ export function App() {
         </div>
         {at.page === "start" && <StartAgents />}
         {chrome}
-      </>
+      </UpNextContext>
     );
   }
   // An item opens in a panel beside the backlog's board when there's room (#252, #723).
@@ -606,7 +617,11 @@ export function App() {
       {at.page === "new" && <Launcher />}
       {at.page === "settings" && <Settings />}
       {at.page === "chat" && <ChatSection open={null} />}
-      {at.page === "chat-session" && <ChatSection open={at.id} host={at.host} />}
+      {at.page === "chat-session" && (
+        <UpNextContext value={upNext}>
+          <ChatSection open={at.id} host={at.host} />
+        </UpNextContext>
+      )}
       {at.page === "chat-past" && <ChatSection open={null} past={at.key} host={at.host} />}
       {at.page === "connections" && <Settings connections pair={at.pair} />}
       {at.page === "backlog" && <Backlog />}
@@ -625,7 +640,11 @@ export function App() {
       {at.page === "report" && <ReportView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
       {at.page === "item" && <ItemPage key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} edit={at.edit ?? false} />}
-      {at.page === "session" && <SessionView id={at.id} host={at.host} />}
+      {at.page === "session" && (
+        <UpNextContext value={upNext}>
+          <SessionView id={at.id} host={at.host} />
+        </UpNextContext>
+      )}
       {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "run" && <ReviewRun />}
       {at.page === "everyone" && <Everyone {...ran} alone />}

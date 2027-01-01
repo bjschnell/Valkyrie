@@ -26,6 +26,98 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("the catch-up of a session that waits on you (#761)", () => {
+  const NEEDS = { stand: "needs_you", status: { state: "idle" }, wrap: { done: "Drew the page.", you: ["approve the mockups"] } };
+  const ITEMS = [mine(), at(5, { blocked_by: [4] })];
+  let go = vi.fn();
+  const open = async (setup: Setup, to: number | "end" | null = null) => {
+    await start(setup);
+    go = vi.fn();
+    const { SessionWork } = await import("./SessionWork");
+    const { UpNextContext } = await import("../lib/needing");
+    await page.show(
+      <UpNextContext value={{ to, go }}>
+        <SessionWork session={1} host={setup.box ? "box" : ""} />
+      </UpNextContext>,
+    );
+  };
+  const rows = () => [...document.querySelectorAll(".catch-row")].map((r) => [...r.children].map((c) => c.textContent).join(": "));
+  const now = async (info: Parameters<typeof agent>[1]) => {
+    await act(async () => page.store.useApp.setState((s) => ({ sessions: s.sessions.map((x) => (x.id === 1 ? ({ ...x, ...agent(1, info) } as typeof x) : x)) })));
+    await page.pass();
+  };
+
+  it("takes the item line's place, and still opens to its work", async () => {
+    await open({ items: ITEMS, info: NEEDS });
+    expect(rows()).toEqual(["So far: Drew the page.", "Asks you: approve the mockups", "Frees up: 1 piece: #5 T5"]);
+    expect(document.querySelectorAll(".work-line")).toHaveLength(1);
+    expect(screen.getByRole("img", { name: /^In progress, stage 2 of 4$/ })).toBeTruthy();
+    expect(document.querySelector(".work-tally, .work-state")).toBeNull();
+    await page.user.click(screen.getByRole("button", { name: /#4/ }));
+    await page.pass();
+    expect(screen.getByRole("button", { name: "See in Flow" })).toBeTruthy();
+    // Nobody else to go to.
+    expect(screen.queryByRole("button", { name: /Skip|Next/ })).toBeNull();
+  });
+
+  it("goes once nothing is asked, and the item line is back", async () => {
+    await open({ items: ITEMS, info: NEEDS });
+    await now({ stand: "working", status: { state: "working" } });
+    expect(rows()).toEqual([]);
+    expect(document.querySelector(".work-tally")).toBeTruthy();
+  });
+
+  it("says it's answered after a typed reply, with the next one a button", async () => {
+    await open({ items: [...ITEMS, at(31, { title: "Sort orders", sessions: [2] })], info: NEEDS }, 2);
+    expect(page.text()).toContain("Then #31 Sort orders");
+    await page.user.click(screen.getByRole("button", { name: "Skip" }));
+    expect(go).toHaveBeenCalledTimes(1);
+    await page.store.open(1);
+    // The terminal saying it has the keyboard is no answer.
+    page.store.sendBytes([0x1b, 0x5b, 0x49]);
+    expect(page.state().replied).toBeNull();
+    await act(async () => void page.store.sendMessage("yes"));
+    await now({ stand: "working", status: { state: "working" }, wrap: { ...NEEDS.wrap, was: true } });
+    expect(rows()).toEqual(["So far: Drew the page.", "Answered: Its agent is working again", "Frees up: 1 piece: #5 T5"]);
+    await page.user.click(screen.getByRole("button", { name: "Next: #31" }));
+    expect(go).toHaveBeenCalledTimes(2);
+    // Asked again, then stopped with nothing for you.
+    await now(NEEDS);
+    expect(rows()[1]).toBe("Asks you: approve the mockups");
+    await now({ stand: "resting", status: { state: "idle" } });
+    expect(rows()).toEqual([]);
+  });
+
+  it("offers nobody after the last one", async () => {
+    await open({ items: ITEMS, info: NEEDS }, "end");
+    expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+    expect(page.text()).toContain("Last one");
+    await page.store.open(1);
+    await act(async () => void page.store.sendMessage("yes"));
+    await now({ stand: "working", status: { state: "working" } });
+    expect(rows()[1]).toBe("Answered: Its agent is working again");
+    expect(screen.queryByRole("button", { name: /Skip|Next/ })).toBeNull();
+  });
+
+  it("guesses nothing without a wrap-up or an item", async () => {
+    const info = { ...NEEDS, wrap: null, status: { state: "idle", summary: "I think it's done" } };
+    await open({ items: ITEMS, info });
+    expect(rows()).toEqual(["Frees up: 1 piece: #5 T5"]);
+    closePage();
+    await open({ info: { stand: "needs_you", status: { state: "needs_input", summary: "Which port?" } } });
+    expect(rows()).toEqual(["Asks you: Which port?"]);
+    expect(document.querySelector(".work-line")).toBeNull();
+    closePage();
+    await open({ info });
+    expect(page.text()).toBe("");
+  });
+
+  it("on another machine is that one's", async () => {
+    await open({ items: ITEMS, info: NEEDS, box: true });
+    expect(rows()).toHaveLength(3);
+  });
+});
+
 describe("a session's work", () => {
   const open = async (setup: Setup) => {
     await start(setup);

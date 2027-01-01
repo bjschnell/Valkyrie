@@ -24,6 +24,7 @@ pub(crate) struct Needing {
 }
 
 /// Where a run last landed, and every session it has shown, the one it began in too.
+#[derive(Clone)]
 struct Run {
     at: SessionId,
     shown: Vec<SessionId>,
@@ -84,22 +85,41 @@ impl App {
             .collect()
     }
 
-    /// Goes to the next session that needs you, each once a run. With none left, the
-    /// run ends on a page that says so; with none at all, you stay where you are.
-    pub(crate) async fn next_needing(&mut self) {
-        let here = self.view.as_ref().map(|v| v.id);
-        // A run goes on while you are where it left you; anywhere else starts one.
-        let (mut run, on) = match self.needing.run.take() {
-            Some(run) if Some(run.at) == here => (run, true),
+    /// The run from `here`, and whether it's one going on: it does while you are where
+    /// it left you; anywhere else starts one.
+    fn run_from(&self, here: Option<SessionId>) -> (Run, bool) {
+        match &self.needing.run {
+            Some(run) if Some(run.at) == here => (run.clone(), true),
             _ => {
                 let shown = here.into_iter().collect();
                 (Run { at: 0, shown }, false)
             }
-        };
+        }
+    }
+
+    /// Those any run has shown, and who needs you with them.
+    fn waiting_for(&self, run: &Run) -> (Vec<SessionId>, Vec<SessionId>) {
         let kept: Vec<SessionId> = (self.needing.kept.iter().chain(&run.shown))
             .copied()
             .collect();
         let waiting = self.needing_you(&kept);
+        (kept, waiting)
+    }
+
+    /// Where `next_needing` would go from here.
+    pub(crate) fn up_next(&self) -> Option<SessionId> {
+        let (run, _) = self.run_from(self.view.as_ref().map(|v| v.id));
+        let (_, waiting) = self.waiting_for(&run);
+        waiting.into_iter().find(|id| !run.shown.contains(id))
+    }
+
+    /// Goes to the next session that needs you, each once a run. With none left, the
+    /// run ends on a page that says so; with none at all, you stay where you are.
+    pub(crate) async fn next_needing(&mut self) {
+        let here = self.view.as_ref().map(|v| v.id);
+        let (mut run, on) = self.run_from(here);
+        self.needing.run = None;
+        let (kept, waiting) = self.waiting_for(&run);
         match waiting.iter().find(|id| !run.shown.contains(id)) {
             Some(&id) => {
                 run.at = id;

@@ -1,10 +1,13 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { bootOn, closeOut, itemsOn, pickHost, sessionsOn, useApp } from "../store";
-import { HOME } from "../lib/fleet";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { bootOn, closeOut, itemsOn, movesOn, pickHost, sessionsOn, useApp } from "../store";
+import { atIt, catchUp, waits, type CatchUp as Said } from "../lib/catchUp";
+import { HOME, sessionKey } from "../lib/fleet";
+import { UpNextContext } from "../lib/needing";
 import { HASH, featureHash, itemHash } from "../lib/routes";
 import { leadTo, leaveClosed, useOrigin } from "../lib/origin";
 import { sessionWork, workLeft, workTally } from "../lib/backlog";
-import { flagsIn, inFlow, workState } from "../lib/flow";
+import { flagsIn, inFlow, STAGES, workState } from "../lib/flow";
+import { onItem } from "../lib/tiles";
 import { closeOut as offered } from "../lib/wrap";
 import type { CloseAct, Item, QueueItem, SessionInfo } from "../proto";
 
@@ -31,7 +34,8 @@ const done = (i: Item) => i.status === "shipped" || i.status === "dropped";
 
 /** What's left of a session's work, under its title (#346): one line saying the
  * item it's on and how much is left, which opens to the required and related
- * items, each with its state. Nothing when the session has no work to show.
+ * items, each with its state. While the session waits on you, its catch-up takes
+ * that line's place (#761). Nothing when the session has no work to show.
  * Another host's session shows its own host's backlog (#507). */
 export function SessionWork({ session, host = HOME }: { session: number; host?: string }) {
   const items = useApp((s) => itemsOn(s, host));
@@ -41,6 +45,9 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   const flags = useMemo(() => flagsIn(queue), [queue]);
   const work = useMemo(() => sessionWork(items, boot, session), [items, boot, session]);
   const info = sessions.find((s) => s.id === session);
+  const moves = useApp((s) => movesOn(s, host));
+  const phase = useCatchUp(info, host);
+  const known = phase && info ? catchUp(info, work.item, items, moves, flags.get(session)) : null;
   // Only an item under way has a place in Flow. Its pull request's checks don't change that.
   const flowing = useMemo(
     () => !!work.item && inFlow(work.item, { items, sessions, boot, flags, prs: [], now: Date.now() }),
@@ -48,7 +55,10 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   );
   const [open, setOpen] = useState(keptOpen);
   const list = useRef<HTMLUListElement>(null);
-  if (!work.item && work.rows.length === 0) return null;
+  const hasWork = !!work.item || work.rows.length > 0;
+  // With nothing known of it, there's nothing to remind you of.
+  const said = known && (hasWork || phase === "answered" || Object.values(known).some(Boolean)) ? known : null;
+  if (!hasWork && !said) return null;
 
   const toggle = () => {
     keepOpen(!open);
@@ -70,7 +80,8 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   };
   const left = workLeft(work);
   const clear = left === 0 && (!work.item || done(work.item));
-  const head = work.item ? workState(work.item, items, sessions, boot, flags) : null;
+  const head = work.item && !said ? workState(work.item, items, sessions, boot, flags) : null;
+  const stage = said && info ? (onItem(info, { items, sessions, boot, flags, prs: [], now: 0 })?.stage ?? null) : null;
 
   // j/k move down the rows, Enter opens one (a button's own), Esc folds it up.
   const keys = (e: KeyboardEvent<HTMLUListElement>) => {
@@ -87,8 +98,8 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   };
 
   return (
-    <section className="work" aria-label="Work in this session">
-      <div className="work-line">
+    <section className={`work ${said ? "catch-up" : ""}`} aria-label={said ? "What this session was about" : "Work in this session"}>
+      {hasWork && <div className="work-line">
         <button className="work-head" aria-expanded={open} onClick={toggle}>
           {work.item ? (
             <>
@@ -99,17 +110,19 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
           ) : (
             <span className="work-title">Filed in this session</span>
           )}
-          <span className={`work-tally ${clear ? "state-review_ready" : ""}`}>{workTally(work)}</span>
+          {!said && <span className={`work-tally ${clear ? "state-review_ready" : ""}`}>{workTally(work)}</span>}
+          {stage !== null && <StageBar stage={stage} />}
           <span className="work-caret" aria-hidden>
             {open ? "▾" : "▸"}
           </span>
         </button>
-        {flowing && (
+        {flowing && (!said || open) && (
           <button className="ghost work-flow" onClick={() => seeInFlow(work.item!)}>
             See in Flow
           </button>
         )}
-      </div>
+      </div>}
+      {said && phase && <CatchUp said={said} answered={phase === "answered"} paused={info?.stand === "paused"} />}
       {info && <CloseOutBar key={info.id} session={info} host={host} />}
       {open && (
         <ul className="work-rows" ref={list} onKeyDown={keys}>
@@ -141,6 +154,96 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
         </ul>
       )}
     </section>
+  );
+}
+
+/** Whether session `info` waits on you, or you answered it and its agent went back to
+ * work: that stays until you leave, or it stops again. Any other way it stopped waiting,
+ * there's nothing to say. */
+function useCatchUp(info: SessionInfo | undefined, host: string): "asks" | "answered" | null {
+  const waiting = !!info && waits(info);
+  const working = !!info && info.exited === null && atIt(info);
+  const key = sessionKey(info?.id ?? 0, host);
+  // Since when it has waited here; null once it doesn't.
+  const since = useRef<number | null>(null);
+  const [answered, setAnswered] = useState(false);
+  // Before it's painted, so the rows never blink out between the two.
+  useLayoutEffect(() => {
+    if (waiting) {
+      since.current ??= Date.now();
+      setAnswered(false);
+      return;
+    }
+    const { replied } = useApp.getState();
+    const yours = since.current !== null && replied?.key === key && replied.at >= since.current;
+    since.current = null;
+    setAnswered((was) => working && (was || yours));
+  }, [waiting, working, key]);
+  return waiting ? "asks" : answered && working ? "answered" : null;
+}
+
+/** What the session was about, under its item (#761), and the way to the next one. */
+function CatchUp({ said, answered, paused }: { said: Said; answered: boolean; paused: boolean }) {
+  const { to, go } = useContext(UpNextContext);
+  const named = useApp((s) => {
+    if (typeof to !== "number") return null;
+    const item = sessionWork(s.items, s.boot, to).item;
+    const name = s.sessions.find((x) => x.id === to)?.name ?? `Session ${to}`;
+    return item ? `#${item.number} ${item.title}` : name;
+  });
+  const asked = said.asks ?? said.stopped;
+  return (
+    <>
+      <dl className="catch-rows">
+        {said.soFar && <Row label="So far">{said.soFar}</Row>}
+        {answered ? (
+          <Row label="Answered" tone="state-working">
+            {paused ? "Its agent goes on when its limit is over" : "Its agent is working again"}
+          </Row>
+        ) : (
+          asked && (
+            <Row label={said.asks ? "Asks you" : "Stopped"} tone={said.asks ? "state-needs_input" : "state-blocked"}>
+              {asked}
+            </Row>
+          )
+        )}
+        {said.frees && <Row label="Frees up">{said.frees}</Row>}
+      </dl>
+      {to !== null && !(answered && to === "end") && (
+        <div className="catch-next">
+          {answered ? (
+            <button className="primary" onClick={go}>
+              Next: {named?.match(/^#\d+/)?.[0] ?? named}
+            </button>
+          ) : (
+            <button className="ghost" onClick={go}>
+              Skip
+            </button>
+          )}
+          <span className="catch-then">{named === null ? "Last one" : `Then ${named}`}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Row({ label, tone, children }: { label: string; tone?: string; children: string }) {
+  return (
+    <div className="catch-row">
+      <dt>{label}</dt>
+      <dd className={tone ? `catch-asks ${tone}` : undefined}>{children}</dd>
+    </div>
+  );
+}
+
+/** How far its item is, as Home's rows have it (#751). */
+function StageBar({ stage }: { stage: number }) {
+  return (
+    <span className="row-stage catch-stage" role="img" aria-label={`${STAGES[stage]}, stage ${stage + 1} of ${STAGES.length}`}>
+      {STAGES.map((s, i) => (
+        <span key={s} className={i <= stage ? "on" : ""} />
+      ))}
+    </span>
   );
 }
 

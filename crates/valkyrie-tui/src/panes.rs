@@ -109,6 +109,15 @@ impl App {
     /// Each pane on screen and its area within `main`, and the dividers between
     /// them. Zoomed, that is the focused pane alone, over all of `main`.
     pub(crate) fn pane_layout(&self, main: Rect) -> (Vec<(SessionId, Rect)>, Vec<Divider>) {
+        let (mut panes, dividers) = self.whole_panes(main);
+        for (id, r) in &mut panes {
+            *r = self.under_catch_up(*id, *r);
+        }
+        (panes, dividers)
+    }
+
+    /// The same, each with its catch-up's rows, which aren't the program's.
+    fn whole_panes(&self, main: Rect) -> (Vec<(SessionId, Rect)>, Vec<Divider>) {
         match &self.view {
             Some(view) if self.is_zoomed() => (vec![(view.id, main)], Vec::new()),
             _ => self.split_layout(main),
@@ -147,6 +156,7 @@ impl App {
             .into_iter()
             .map(|(id, r)| (id, if Some(id) == zoomed { main } else { r }))
             .map(|(id, r)| {
+                let r = self.under_catch_up(id, r);
                 let size = Size {
                     cols: r.width,
                     rows: r.height,
@@ -221,6 +231,8 @@ impl App {
         self.view = Some(view);
         self.mouse_owner = None;
         self.divider_drag = None;
+        self.catch_ups.clear();
+        self.follow_catch_ups();
         // The snapshots only rewrite modes that differ from the defaults; the mouse
         // capture has to start now.
         self.captured = false;
@@ -653,7 +665,11 @@ impl App {
             }
         }
         let t = self.settings.theme;
-        let lit = panes.iter().find(|p| Some(p.0) == focused).map(|p| p.1);
+        let (whole, _) = self.whole_panes(main);
+        for (id, r) in &whole {
+            self.draw_catch_up(buf, *id, *r);
+        }
+        let lit = whole.iter().find(|p| Some(p.0) == focused).map(|p| p.1);
         for d in &dividers {
             let r = rect(d.area);
             let symbol = match d.axis {
@@ -705,6 +721,10 @@ impl App {
     /// looked: its item (else first prompt), where it got to, and what's left.
     pub(crate) fn reentry_card(&self, id: SessionId) -> Option<valkyrie_proto::Reentry> {
         let info = self.sessions.iter().find(|s| s.id == id)?;
+        // Its catch-up says the same (backlog #761).
+        if valkyrie_proto::catchup::waits(info) {
+            return None;
+        }
         let work = valkyrie_proto::session_work(&self.items, self.boot(), id);
         let item = work.item.map(|i| (i.number, i.title.as_str()));
         let tally = (!work.is_empty()).then(|| work.tally());

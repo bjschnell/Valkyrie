@@ -455,6 +455,7 @@ impl App {
             self.sync_paste();
             self.say("it doesn't wait on you any more".into());
         }
+        self.follow_catch_ups();
         // The line came or went, and the program has the rest of the screen.
         if self.view.is_some() {
             self.resize_panes();

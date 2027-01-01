@@ -94,6 +94,10 @@ On a wide screen the session list stays beside a session opened from Home. Opene
 from anywhere else (Flow, Watch, a backlog item), the session has the full width, and
 Back, or `q`, returns you there. A reload forgets where that was: Back then goes Home.
 
+A session that waits on you says what it was about at its top: its item, what it got done,
+what it asks you, and what your answer frees up. **Skip** goes on to the next one without
+answering. Reply, and it says Answered, with a button for the next one.
+
 The line under a session's title leads to its place: **See in Flow** shows its item among
 what's under way, and "part of", in the list the line opens, its feature in Features. Back
 there names the session, and `q` or a tap on it returns to it.
