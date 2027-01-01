@@ -2732,16 +2732,11 @@ impl App {
         place.join(" · ")
     }
 
-    /// The backlog item session `id` is on, if it isn't closed.
+    /// The backlog item session `id` is on (the one it joined last), if it isn't closed.
     fn open_item_on(&self, id: SessionId) -> Option<&valkyrie_proto::Item> {
-        self.items.iter().find(|i| {
-            i.boot == self.boot()
-                && i.sessions.contains(&id)
-                && matches!(
-                    i.status,
-                    valkyrie_proto::ItemStatus::Open | valkyrie_proto::ItemStatus::Proposed
-                )
-        })
+        valkyrie_proto::session_work(&self.items, self.boot(), id)
+            .item
+            .filter(|i| !i.closed())
     }
 
     /// The feature the item `id` is on is a piece of (backlog #752).
@@ -22341,6 +22336,36 @@ mod tests {
         assert!(!app.tab_mode);
         let said = &app.view.as_ref().unwrap().notice.as_ref().unwrap().0;
         assert!(said.contains("isn't on a backlog item"), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `^\` `I` edits the intent of the item the session joined last, which its bar
+    /// names too, not that of an open one it has left (backlog #784).
+    #[tokio::test]
+    async fn i_in_the_actions_opens_the_item_joined_last() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-last-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let item = |id: u32, joined: u64| {
+            let mut item = backlog::tests::item(id, 1);
+            (item.boot, item.sessions) = (app.boot(), vec![1]);
+            item.joined = vec![(1, joined)];
+            item
+        };
+        app.items = vec![item(1, 100), item(2, 200)];
+        app.view = Some(Attached::new(1, "proj1".into(), None));
+        app.on_input(vec![TABS_KEY, b'I']).await;
+        let opened: Vec<_> = (sent.lock().unwrap().iter())
+            .filter_map(|m| match m {
+                valkyrie_proto::ClientMsg::Spawn { spec, .. } => spec.name.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, ["edit #2 intent"]);
+        assert!(app.place_of(1).ends_with("#2"), "{}", app.place_of(1));
+
+        // The last one shipped: it's on none, though the first is still open.
+        app.items[1].status = valkyrie_proto::ItemStatus::Shipped;
+        assert!(app.open_item_on(1).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
