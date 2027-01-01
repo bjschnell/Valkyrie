@@ -52,8 +52,9 @@ in the order to merge them:
 - then the oldest first.
 
 Each one says whom it collides with: "merge after #236: conflicts on
-src/foo.rs; then it needs the base merged in". It only suggests: merging stays
-yours.
+src/foo.rs; then it needs the base merged in". A file one of them already
+conflicts with main on doesn't count against a PR that only has that newer main
+in it. It only suggests: merging stays yours.
 
 When you merge one, every PR it was found to collide with is flagged as
 conflicting right away, without waiting for GitHub to work it out again or for

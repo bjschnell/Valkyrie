@@ -16,7 +16,7 @@
 //! `watching`'s: a PR predicted to collide with the one that merged is flagged at
 //! once, without waiting on GitHub to work its mergeability out again.
 
-use crate::worktree::GIT_TIMEOUT;
+use crate::worktree::{GIT_TIMEOUT, default_branch};
 use std::path::Path;
 use valkyrie_context::git::Git;
 use valkyrie_proto::PrState;
@@ -24,10 +24,14 @@ use valkyrie_proto::PrState;
 /// Files named in a note; the rest are counted.
 const SHOWN: usize = 2;
 
-/// Which files merging commits `a` and `b` would conflict on, from `git
+/// Which files PR heads `a` and `b` conflict on with each other, from `git
 /// merge-tree` in `repo` (any checkout of it: worktrees share their objects).
 /// Empty when they merge cleanly; `None` when git can't tell (a commit isn't
 /// here, the two share no history, git is older than 2.38).
+///
+/// A file one of them already conflicts on with the default branch the other
+/// contains is left out: that's the default branch's conflict, and every PR as
+/// new would be named for it (#797).
 pub(crate) fn clash(repo: &Path, a: &str, b: &str) -> Option<Vec<String>> {
     // Through the hardened runner: a merge runs whatever merge driver the
     // checkout's config names, and an agent can write that config (#380).
@@ -36,6 +40,42 @@ pub(crate) fn clash(repo: &Path, a: &str, b: &str) -> Option<Vec<String>> {
         git.run(&["cat-file", "-e", &format!("{head}^{{commit}}")])
             .ok()?;
     }
+    let mut files = conflicts(&git, a, b)?;
+    if files.is_empty() {
+        return Some(files);
+    }
+    if let Some(default) = default_tip(&git, repo) {
+        for (head, other) in [(a, b), (b, a)] {
+            // What `other` has of the default branch, not its tip: the answer is
+            // kept by the two heads, and the tip moves.
+            let Some(had) = line(&git, &["merge-base", other, &default]) else {
+                continue;
+            };
+            let theirs = conflicts(&git, head, &had).unwrap_or_default();
+            files.retain(|f| !theirs.contains(f));
+        }
+    }
+    Some(files)
+}
+
+/// The default branch's tip: `origin`'s as last fetched, else the local one.
+fn default_tip(git: &Git, repo: &Path) -> Option<String> {
+    let default = default_branch(repo)?;
+    ["refs/remotes/origin", "refs/heads"].iter().find_map(|at| {
+        let tip = format!("{at}/{default}");
+        line(git, &["rev-parse", "--verify", "--quiet", &tip])
+    })
+}
+
+/// What a git command that answers in one line said.
+fn line(git: &Git, args: &[&str]) -> Option<String> {
+    let (code, stdout) = git.output(args).ok()?;
+    let said = String::from_utf8_lossy(&stdout).trim().to_owned();
+    (code == Some(0) && !said.is_empty()).then_some(said)
+}
+
+/// The files merging commits `a` and `b` leaves conflicted, whoever's they are.
+fn conflicts(git: &Git, a: &str, b: &str) -> Option<Vec<String>> {
     let (code, stdout) = git
         .output(&[
             "merge-tree",
@@ -231,6 +271,30 @@ mod tests {
         assert_eq!(shown(&["a"]), "a");
     }
 
+    /// Runs git in `dir`, as a test's author: what it printed.
+    #[cfg(unix)]
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
     /// A real repository: two branches that change one line differently clash on
     /// it, a third that changes another file doesn't, and an unknown commit can't
     /// be told.
@@ -240,27 +304,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-merge-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        };
+        let git = |args: &[&str]| git(&dir, args);
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
@@ -289,6 +333,51 @@ mod tests {
         std::fs::write(dir.join(".git/info/attributes"), "* merge=x\n").unwrap();
         assert_eq!(clash(&dir, &a, &b), Some(vec!["a.txt".to_owned()]));
         assert!(!ran.exists(), "clash ran the checkout's merge driver");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PR that conflicts with main conflicts as much with every branch that has
+    /// that main in it: that's main's, not theirs (#797). What a branch changed
+    /// itself still counts, and so does one from before main moved.
+    #[cfg(unix)]
+    #[test]
+    fn a_conflict_with_main_is_not_blamed_on_a_branch_containing_it() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-merge-main-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| git(&dir, args);
+        let commit = |files: &[(&str, &str)]| {
+            for (file, text) in files {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            git(&["add", "."]);
+            git(&["commit", "-qm", "work"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let branch = |name: &str, from: &str| git(&["checkout", "-q", "-b", name, from]);
+        git(&["init", "-q", "-b", "main"]);
+        let old = commit(&[("doc.md", "one\n"), ("b.txt", "one\n")]);
+        branch("a", &old);
+        let a = commit(&[("doc.md", "a's\n"), ("b.txt", "a's\n")]);
+        // Off the old main, changing the same line itself.
+        branch("before", &old);
+        let before = commit(&[("doc.md", "before's\n")]);
+        git(&["checkout", "-q", "main"]);
+        let main = commit(&[("doc.md", "main's\n")]);
+        branch("after", &main);
+        let after = commit(&[("c.txt", "c\n")]);
+        branch("both", &main);
+        let both = commit(&[("b.txt", "both's\n")]);
+        // Only `origin` has the new main, as when the local one is never pulled.
+        git(&["update-ref", "refs/remotes/origin/main", &main]);
+        git(&["checkout", "-q", "--detach"]);
+        git(&["branch", "-f", "main", &old]);
+
+        let files = |names: &[&str]| Some(names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>());
+        assert_eq!(clash(&dir, &a, &after), files(&[]));
+        assert_eq!(clash(&dir, &after, &a), files(&[]), "either way round");
+        assert_eq!(clash(&dir, &a, &both), files(&["b.txt"]));
+        assert_eq!(clash(&dir, &a, &before), files(&["doc.md"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
