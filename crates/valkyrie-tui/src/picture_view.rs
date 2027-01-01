@@ -7,12 +7,13 @@ use crate::keysheet::{self, Keys};
 use crate::kitty::{self, Place, Ready};
 use crate::pictures::Shot;
 use crate::theme::Theme;
-use crate::{App, RunDone, next_key, term};
+use crate::{App, RunDone, links, next_key, term};
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,16 +33,212 @@ const STEP: (u32, u32) = (8, 4);
 /// The narrowest the window over the session gets, for its title.
 const MIN_WINDOW: u16 = 40;
 
+/// Whether pictures are drawn here: the desktop's viewer isn't in front of you, or the
+/// files are on another machine.
+pub(crate) fn draws_here() -> bool {
+    crate::remote().is_some() || !links::has_desktop()
+}
+
 const CANT: &str = "this terminal can't draw pictures: open it on the web or phone";
 
 /// A picture asked for, until the terminal says whether it draws.
 #[derive(Debug)]
 pub(crate) struct Asked {
-    session: SessionId,
-    shot: Shot,
-    title: String,
-    about: String,
+    what: Wants,
     at: Instant,
+}
+
+/// Where a picture asked for goes.
+#[derive(Debug)]
+enum Wants {
+    /// The column beside `session`.
+    Beside {
+        session: SessionId,
+        shot: Shot,
+        title: String,
+        about: String,
+    },
+    /// A window of its own.
+    Window(Box<Window>),
+}
+
+/// One picture kept on an item's step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub item: u32,
+    pub name: String,
+    pub title: String,
+}
+
+/// What a picture is called: its label, if the agent gave it one.
+pub(crate) fn title(label: &str) -> String {
+    let label = valkyrie_context::shown(label, false).replace('\n', " ");
+    match label.trim() {
+        "" => "picture".into(),
+        said => said.to_owned(),
+    }
+}
+
+/// Pictures in a window of their own, one at a time (backlog #788): a mockup's, from
+/// the backlog page, or one from a review run's proof.
+#[derive(Debug, Default)]
+pub(crate) struct Window {
+    shots: Vec<Kept>,
+    at: usize,
+    /// The ones that were on screen.
+    seen: BTreeSet<usize>,
+    /// The mockup they are, by item and step: seen whole, it can be approved.
+    mockup: Option<(u32, u32)>,
+    /// Said after the title, as a review run's pull request.
+    about: String,
+    /// What to say if the terminal can't draw.
+    cant: String,
+    pub(crate) view: View,
+}
+
+/// What a key in the window comes to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Went {
+    Stays,
+    /// Another picture is to be fetched.
+    Turned,
+    Closed,
+}
+
+impl Window {
+    /// `None` with no picture to show.
+    fn new(shots: Vec<Kept>) -> Option<Window> {
+        (!shots.is_empty()).then(|| Window {
+            shots,
+            ..Window::default()
+        })
+    }
+
+    /// Mockup `step` of item `id`, each of `images` with its label.
+    pub(crate) fn mockup(id: u32, step: u32, images: Vec<(String, String)>) -> Option<Window> {
+        let kept = |(name, title)| Kept {
+            item: id,
+            name,
+            title,
+        };
+        Some(Window {
+            mockup: Some((id, step)),
+            cant: "this terminal can't draw pictures: approve it in the web app or on your phone"
+                .into(),
+            ..Window::new(images.into_iter().map(kept).collect())?
+        })
+    }
+
+    /// One picture from the proof of the pull request `about`.
+    pub(crate) fn proof(shot: Kept, about: String, cant: String) -> Option<Window> {
+        Some(Window {
+            about,
+            cant,
+            ..Window::new(vec![shot])?
+        })
+    }
+
+    /// What closing it leaves to do before its mockup can be approved.
+    fn left(&self) -> Option<String> {
+        let (seen, all) = (self.seen.len(), self.shots.len());
+        (self.mockup.is_some() && seen < all).then(|| {
+            format!("{seen} of {all} pictures seen: a can approve it once you've seen all")
+        })
+    }
+
+    /// Over the page it was opened from, which is dimmed.
+    pub(crate) fn draw(&self, frame: &mut ratatui::Frame, area: Rect, t: &Theme) {
+        crate::dim(frame, area, t);
+        let (x, y) = (area.width.min(4), area.height.min(1));
+        let rect = Rect {
+            x: area.x + x,
+            y: area.y + y,
+            width: area.width.saturating_sub(2 * x),
+            height: area.height.saturating_sub(2 * y),
+        };
+        let v = &self.view;
+        let mut about = String::new();
+        if self.shots.len() > 1 {
+            about += &format!("· {} of {} ", self.at + 1, self.shots.len());
+        }
+        if !self.about.is_empty() {
+            about += &format!("· {} ", self.about);
+        }
+        if v.big {
+            about += &v.size_said();
+        }
+        let room = (rect.width as usize).saturating_sub(about.chars().count() + 5);
+        let title = Line::from(vec![
+            format!(" {} ", crate::fit(&v.title, room)).fg(t.fg).bold(),
+            about.fg(t.muted),
+        ]);
+        let inner = crate::panel(title.clone(), t, true).inner(rect);
+        let back = match (v.big, self.mockup) {
+            (false, None) => "back to the proof",
+            _ => "back",
+        };
+        let keys = Keys::dialog("On this picture")
+            .key_if(v.file.is_some() && !v.big, "↩", "full size")
+            .key_if(!v.big && self.shots.len() > 1, "j k", "next, previous")
+            .key_if(
+                v.big && v.spills(inner),
+                "h j k l",
+                "move around it, as the arrows do",
+            )
+            .key("esc", back);
+        let block = keysheet::on_border(crate::panel(title, t, true), &keys, rect, t);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(block, rect);
+        v.rooms.iter().for_each(|r| r.set(inner));
+        if v.copies[usize::from(v.big)].is_none() {
+            let said = match &v.failed {
+                Some(e) => format!("Couldn't get it: {e}").fg(t.needs),
+                None => "Getting the picture…".fg(t.muted),
+            };
+            let said = Paragraph::new(Line::from(said)).wrap(ratatui::widgets::Wrap { trim: true });
+            frame.render_widget(said, inner);
+        }
+    }
+
+    fn shot(&self) -> &Kept {
+        &self.shots[self.at]
+    }
+
+    /// The one on show was drawn. The mockup, once that was the last of them.
+    fn saw(&mut self) -> Option<(u32, u32)> {
+        let new = self.seen.insert(self.at);
+        self.mockup
+            .filter(|_| new && self.seen.len() == self.shots.len())
+    }
+
+    /// Fitted, `j` and `k` go through the pictures; at full size they move around one.
+    pub(crate) fn keys(&mut self, mut bytes: &[u8]) -> Went {
+        let was = self.at;
+        while !bytes.is_empty() {
+            let key = next_key(bytes);
+            let (key, rest) = (&bytes[..key.len()], &bytes[key.len()..]);
+            let last = self.shots.len() - 1;
+            match key {
+                b"j" | b"l" | b"\x1b[B" | b"\x1bOB" | b"\x1b[C" | b"\x1bOC" if !self.view.big => {
+                    self.at = (self.at + 1).min(last);
+                }
+                b"k" | b"h" | b"\x1b[A" | b"\x1bOA" | b"\x1b[D" | b"\x1bOD" if !self.view.big => {
+                    self.at = self.at.saturating_sub(1);
+                }
+                // An escape with more after it isn't the key.
+                b"\x1b" if !rest.is_empty() => {}
+                // The one turned to isn't here to enlarge yet.
+                b"\r" | b"\n" if self.at != was => {}
+                _ if !self.view.keys(key) => return Went::Closed,
+                _ => {}
+            }
+            bytes = rest;
+        }
+        match self.at == was {
+            true => Went::Stays,
+            false => Went::Turned,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +333,38 @@ fn pixels(room: Rect, cell: (u16, u16)) -> (u32, u32) {
 }
 
 impl View {
+    /// What its title says of the full-size copy.
+    fn size_said(&self) -> String {
+        match self.copies[1].as_ref().map(|c| &c.ready) {
+            Some(r) if (r.width, r.height) == r.own => {
+                format!("· full size · {}×{} ", r.width, r.height)
+            }
+            Some(r) => format!(
+                "· {}×{}, shrunk from {}×{} ",
+                r.width, r.height, r.own.0, r.own.1
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// Whether the full-size copy is larger than `room`.
+    fn spills(&self, room: Rect) -> bool {
+        let room = pixels(room, cell().0);
+        let copy = self.copies[1].as_ref();
+        copy.is_some_and(|c| c.ready.width > room.0 || c.ready.height > room.1)
+    }
+
+    /// Nothing of it here yet.
+    fn fetching(n: u64, title: String, about: String) -> View {
+        View {
+            title,
+            about,
+            n,
+            fitting: [true, false],
+            ..View::default()
+        }
+    }
+
     /// In the column `rect`.
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, rect: Rect, t: &Theme) {
         frame.render_widget(Clear, rect);
@@ -205,28 +434,19 @@ impl View {
             height: h,
         }
         .intersection(area);
-        let size = match ready {
-            Some(r) if (r.width, r.height) == r.own => {
-                format!("· full size · {}×{} ", r.width, r.height)
-            }
-            Some(r) => format!(
-                "· {}×{}, shrunk from {}×{} ",
-                r.width, r.height, r.own.0, r.own.1
-            ),
-            None => String::new(),
-        };
+        let size = self.size_said();
         let title = crate::fit(
             &self.title,
             (w as usize).saturating_sub(size.chars().count() + 5),
         );
         let title = Line::from(vec![format!(" {title} ").fg(t.fg).bold(), size.fg(t.muted)]);
         let inner = crate::panel(title.clone(), t, true).inner(rect);
-        let moves = ready.is_some_and(|r| {
-            let room = pixels(inner, (cw, ch));
-            r.width > room.0 || r.height > room.1
-        });
         let keys = Keys::dialog("On this picture")
-            .key_if(moves, "h j k l", "move around it, as the arrows do")
+            .key_if(
+                self.spills(inner),
+                "h j k l",
+                "move around it, as the arrows do",
+            )
             .key("esc", "back");
         let block = crate::panel(title, t, true)
             .title_bottom(keysheet::footer(&keys, rect, t).left_aligned());
@@ -327,11 +547,22 @@ impl App {
                 .collect();
             (d.title.clone(), about.join(" · "))
         });
-        self.picture_asked = Some(Asked {
+        self.ask_to_draw(Wants::Beside {
             session,
             shot,
             title,
             about,
+        });
+    }
+
+    /// Opens `window` once the terminal says it can draw.
+    pub(crate) fn ask_window(&mut self, window: Window) {
+        self.ask_to_draw(Wants::Window(Box::new(window)));
+    }
+
+    fn ask_to_draw(&mut self, what: Wants) {
+        self.picture_asked = Some(Asked {
+            what,
             at: Instant::now(),
         });
         // Every time: a TUI in a tab may be looked at from another terminal by now.
@@ -344,29 +575,84 @@ impl App {
             return;
         };
         if !draws {
-            return self.say(CANT.into());
+            return self.say(match asked.what {
+                Wants::Window(w) => w.cant,
+                Wants::Beside { .. } => CANT.into(),
+            });
         }
+        match asked.what {
+            Wants::Beside {
+                session,
+                shot,
+                title,
+                about,
+            } => {
+                let n = self.on_screen.next();
+                let Some(b) = self.beside.as_mut().filter(|b| b.session == session) else {
+                    return;
+                };
+                b.picture = Some(View::fetching(n, title, about));
+                self.fetch_picture(n, Some(session), shot, self.column_pixels());
+            }
+            Wants::Window(window) => {
+                self.window = Some(*window);
+                self.turn_window();
+            }
+        }
+    }
+
+    /// The window goes with the page it was opened from.
+    pub(crate) fn settle_window(&mut self) {
+        let (backlog, run) = (self.backlog.is_some(), self.run.is_some());
+        self.window
+            .take_if(|w| !if w.mockup.is_some() { backlog } else { run });
+    }
+
+    /// Gets the picture the window is on.
+    fn turn_window(&mut self) {
         let n = self.on_screen.next();
-        let Some(b) = self.beside.as_mut().filter(|b| b.session == asked.session) else {
-            return;
-        };
-        b.picture = Some(View {
-            title: asked.title,
-            about: asked.about,
-            n,
-            fitting: [true, false],
-            ..Default::default()
+        let fits = self.screen().map_or((800, 480), |s| {
+            pixels(Rect::new(0, 0, s.cols, s.rows), cell().0)
         });
+        let Some(w) = &mut self.window else { return };
+        let Kept { item, name, title } = w.shot().clone();
+        // The room stays as it was drawn: the window doesn't move.
+        let rooms = std::mem::take(&mut w.view.rooms);
+        w.view = View {
+            rooms,
+            ..View::fetching(n, title, String::new())
+        };
+        let room = pixels(w.view.rooms[0].get(), cell().0);
+        let fits = if room.0 > 0 && room.1 > 0 { room } else { fits };
+        self.fetch_picture(n, None, Shot::Mockup(item, name), fits);
+    }
+
+    /// Keys while the window is open.
+    pub(crate) fn window_keys(&mut self, bytes: &[u8]) {
+        match self.window.as_mut().map(|w| w.keys(bytes)) {
+            Some(Went::Closed) => {
+                if let Some(left) = self.window.take().and_then(|w| w.left()) {
+                    self.say(left);
+                }
+            }
+            Some(Went::Turned) => self.turn_window(),
+            Some(Went::Stays) | None => {}
+        }
+    }
+
+    /// Reads the file off the key loop and fits it: `picture_fitted` hears it.
+    fn fetch_picture(&self, n: u64, session: Option<SessionId>, shot: Shot, fits: (u32, u32)) {
         let Some(tx) = self.run_done.clone() else {
             return;
         };
-        let (client, session) = (self.client.clone(), asked.session);
-        let fits = self.column_pixels();
+        let client = self.client.clone();
         tokio::spawn(async move {
-            let got = match asked.shot {
-                Shot::Mockup(item, name) => client.read_step_image(item, name).await,
-                Shot::Picture(id) | Shot::Page(id) => client.read_picture(session, id).await,
-                Shot::Link(_) => return,
+            let got = match (shot, session) {
+                (Shot::Mockup(item, name), _) => client.read_step_image(item, name).await,
+                (Shot::Picture(id) | Shot::Page(id), Some(session)) => {
+                    client.read_picture(session, id).await
+                }
+                _ => return,
             };
             let got = match got {
                 Ok(file) => fit(Arc::new(file), Some(fits)).await,
@@ -379,6 +665,19 @@ impl App {
                 got,
             }));
         });
+    }
+
+    /// The picture the keyboard is on: the window's, over any beside a session.
+    fn open_view(&self) -> Option<&View> {
+        let beside = || self.beside.as_ref().and_then(|b| b.picture.as_ref());
+        self.window.as_ref().map(|w| &w.view).or_else(beside)
+    }
+
+    fn open_view_mut(&mut self) -> Option<&mut View> {
+        match &mut self.window {
+            Some(w) => Some(&mut w.view),
+            None => self.beside.as_mut().and_then(|b| b.picture.as_mut()),
+        }
     }
 
     /// Once a second: a terminal that never answers can't draw either.
@@ -402,8 +701,10 @@ impl App {
 
     pub(crate) fn picture_fitted(&mut self, f: Fitted) {
         let n = self.on_screen.next();
-        let view = self.beside.as_mut().and_then(|b| b.picture.as_mut());
-        let Some(view) = view.filter(|v| v.n == f.n) else {
+        // Either's: one beside a session goes on loading under the window.
+        let window = self.window.as_mut().map(|w| &mut w.view);
+        let beside = self.beside.as_mut().and_then(|b| b.picture.as_mut());
+        let Some(view) = window.into_iter().chain(beside).find(|v| v.n == f.n) else {
             return;
         };
         view.fitting[f.which] = false;
@@ -425,7 +726,7 @@ impl App {
         let Some(tx) = self.run_done.clone() else {
             return;
         };
-        let Some(v) = self.beside.as_mut().and_then(|b| b.picture.as_mut()) else {
+        let Some(v) = self.open_view_mut() else {
             return;
         };
         let Some(file) = v.file.clone().filter(|_| v.failed.is_none()) else {
@@ -458,14 +759,29 @@ impl App {
         });
     }
 
-    /// Whether nothing is over the column the picture is in.
+    /// Whether nothing is over the picture that's open.
     fn picture_in_view(&self) -> bool {
+        if self.window.is_some() {
+            return self.window_on_top();
+        }
         self.beside_shown()
             && !self.diff_shown()
             && self.session_on_top()
             && !self.keys_open
             && !self.help
             && self.peeked().is_none()
+            && !self.needing_over()
+    }
+
+    /// Whether nothing is over the window.
+    pub(crate) fn window_on_top(&self) -> bool {
+        !self.keys_open
+            && !self.help
+            && self.ask.is_none()
+            && self.switcher.is_none()
+            && self.menu.is_none()
+            && !self.tab_mode
+            && !self.mini_open()
             && !self.needing_over()
     }
 
@@ -480,12 +796,14 @@ impl App {
             self.on_screen.cleared();
         }
         self.fit_picture();
-        let view = self.beside.as_ref().and_then(|b| b.picture.as_ref());
+        // Borrowed from here on, while what's on screen is written down.
+        let mut on = std::mem::take(&mut self.on_screen);
+        let view = self.open_view();
         let wanted = view
             .filter(|_| self.picture_in_view())
             .and_then(View::wanted);
+        let drawn = wanted.is_some();
         let mut out = String::new();
-        let on = &mut self.on_screen;
         for (which, id) in IDS.into_iter().enumerate() {
             match &wanted {
                 Some((w, copy, place)) if *w == which => {
@@ -510,12 +828,19 @@ impl App {
                 _ => {}
             }
         }
-        if out.is_empty() {
-            return Ok(());
+        self.on_screen = on;
+        if !out.is_empty() {
+            let mut to = term::outer();
+            to.write_all(out.as_bytes())?;
+            to.flush()?;
         }
-        let mut to = term::outer();
-        to.write_all(out.as_bytes())?;
-        to.flush()
+        // Only what the terminal was handed counts as seen (backlog #756).
+        if let Some(seen) = self.window.as_mut().filter(|_| drawn).and_then(Window::saw)
+            && let Some(page) = &mut self.backlog
+        {
+            page.opened = Some(seen);
+        }
+        Ok(())
     }
 }
 
@@ -529,5 +854,51 @@ async fn fit(
     match made.await {
         Ok(got) => got.map_err(|e| format!("{e:#}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(names: &[&str]) -> Window {
+        let kept = |n: &&str| Kept {
+            item: 7,
+            name: format!("{n}.png"),
+            title: (*n).to_owned(),
+        };
+        let mut w = Window::new(names.iter().map(kept).collect()).unwrap();
+        w.mockup = Some((7, 2));
+        w.view.file = Some(Arc::default());
+        w
+    }
+
+    #[test]
+    fn a_mockup_is_seen_once_every_picture_was_on_screen() {
+        assert!(Window::new(Vec::new()).is_none());
+        let mut w = window(&["desktop", "phone", "dark"]);
+        assert_eq!(w.saw(), None);
+        // Two in one read: the one passed over wasn't on screen.
+        assert_eq!(w.keys(b"jj"), Went::Turned);
+        assert_eq!(w.shot().title, "dark");
+        assert_eq!(w.saw(), None);
+        assert_eq!(w.keys(b"j"), Went::Stays, "the last one");
+        assert!(w.left().unwrap().starts_with("2 of 3 pictures seen"));
+        assert_eq!(w.keys(b"\x1b[A"), Went::Turned);
+        assert_eq!(w.shot().title, "phone");
+        assert_eq!(w.saw(), Some((7, 2)));
+        assert_eq!((w.saw(), w.left()), (None, None), "said once");
+    }
+
+    #[test]
+    fn at_full_size_the_keys_move_around_it_and_esc_goes_back_a_step() {
+        let mut w = window(&["desktop", "phone"]);
+        assert_eq!(w.keys(b"\r"), Went::Stays);
+        assert!(w.view.is_big());
+        assert_eq!(w.keys(b"j"), Went::Stays);
+        assert_eq!(w.shot().title, "desktop");
+        assert_eq!(w.keys(b"\x1b"), Went::Stays);
+        assert!(!w.view.is_big());
+        assert_eq!(w.keys(b"\x1b"), Went::Closed);
     }
 }

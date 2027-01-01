@@ -123,8 +123,11 @@ brief of the item's next launch.
 - **Answer it** where its row opens it. In the web app and on a phone the pictures and links
   are on the item, with **Approve mockup** and **Ask for changes** at its foot; Approve
   works once every picture has loaded. In the TUI `v` opens them, then `a` approves and `C`
-  asks for changes. A terminal can't show pictures, so over SSH or with no desktop, answer in
-  the web app.
+  asks for changes. Over SSH, with no desktop, or with `valk --remote`, `v` draws the pictures
+  in the terminal instead, if it takes Kitty graphics (Ghostty, Kitty): `j` / `k` go through
+  them, `↩` shows one at full size, and `a` works once you've seen them all. Any other
+  terminal says to answer in the web app or on your phone. A link can't open over SSH: it's on
+  the item in full for you to open, and `a` doesn't wait for it.
 - **One yes at a time.** `a` in the TUI takes the item, then its draft intent, then the
   mockup, and `?` names the next. One answer covers every mockup since your last.
 - An agent on an item is told once, as it starts, that the screen needs a mockup. What

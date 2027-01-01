@@ -2,6 +2,7 @@
 //! (backlog #736): a line each over the diff, and all of it in the diff's place. What
 //! each says is `PrProof`'s, as in the web app (web/src/components/CheckProof.tsx).
 
+use crate::picture_view::{Kept, title};
 use crate::theme::Theme;
 use crate::{age, comments, fit, prs};
 use ratatui::layout::Rect;
@@ -122,10 +123,10 @@ pub(crate) fn list(proof: &PrProof, width: u16, room: u16, t: &Theme) -> Vec<Lin
     out
 }
 
-/// What to say of a picture this terminal can't open.
+/// What to say of a picture this terminal can't draw.
 pub(crate) fn elsewhere(url: &str) -> String {
     format!(
-        "this terminal can't open pictures: see it in the web app, on Home under \"merge {}\"",
+        "this terminal can't draw pictures: see it in the web app, on Home under \"merge {}\"",
         prs::number(url)
     )
 }
@@ -162,7 +163,7 @@ fn targets(proof: &PrProof) -> Vec<&StepProof> {
 
 impl View {
     /// A key of the view's own; the picture to open, if it's that.
-    pub(crate) fn key(&mut self, key: &[u8], proof: &PrProof) -> Option<String> {
+    pub(crate) fn key(&mut self, key: &[u8], proof: &PrProof) -> Option<Kept> {
         let page = self.rows.get().1.max(1) as isize;
         match key {
             b"j" | b"\x1b[B" | b"\x1bOB" => self.step(1, targets(proof).len()),
@@ -178,7 +179,13 @@ impl View {
                 self.scroll(isize::MAX / 2);
             }
             b"\r" | b"\n" => match targets(proof).get(self.at)? {
-                StepProof::Image { name, .. } => return Some(name.clone()),
+                StepProof::Image { name, label } => {
+                    return Some(Kept {
+                        item: proof.item,
+                        name: name.clone(),
+                        title: title(label),
+                    });
+                }
                 _ => {
                     if !self.open.remove(&self.at) {
                         self.open.insert(self.at);
@@ -646,7 +653,14 @@ mod tests {
 
         run.keys(b"jj");
         assert!(hints(&run).starts_with("↩ open"));
-        let picture = Do::Picture(URL.into(), 4, "4-2.png".into());
+        let picture = Do::Picture(
+            URL.into(),
+            Kept {
+                item: 4,
+                name: "4-2.png".into(),
+                title: "picture".into(),
+            },
+        );
         assert_eq!(run.keys(b"\r"), Some(picture));
         // Merging is the same from here; esc goes back to the diff, then leaves.
         assert_eq!(run.keys(b"m"), Some(Do::Merge(URL.into())));
@@ -748,7 +762,7 @@ mod tests {
     fn a_terminal_that_cant_open_pictures_says_where_to_look() {
         assert_eq!(
             elsewhere(URL),
-            "this terminal can't open pictures: see it in the web app, on Home under \"merge PR #41\""
+            "this terminal can't draw pictures: see it in the web app, on Home under \"merge PR #41\""
         );
     }
 }

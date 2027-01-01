@@ -33,7 +33,7 @@ pub(crate) enum Do {
     /// Open this pull request in the browser.
     Open(String),
     /// Open this picture (item, name) of this pull request's proof.
-    Picture(String, u32, String),
+    Picture(String, crate::picture_view::Kept),
 }
 
 /// One run through the merge-ready pull requests.
@@ -212,7 +212,7 @@ impl Run {
             b"\x1b" | b"q" | [0x03] => self.proof = None,
             _ => {
                 let picture = view.key(key, &proof);
-                return Some(picture.map(|name| Do::Picture(url, proof.item, name)));
+                return Some(picture.map(|shot| Do::Picture(url, shot)));
             }
         }
         Some(None)

@@ -315,6 +315,8 @@ enum RunDone {
         id: u32,
         step: u32,
         got: Result<(), String>,
+        /// Its pictures, still to be drawn here.
+        draw: Option<Box<picture_view::Window>>,
     },
 }
 
@@ -458,6 +460,8 @@ struct App {
     draws: Option<bool>,
     /// A picture waiting on that answer, and what the terminal shows of ours.
     picture_asked: Option<picture_view::Asked>,
+    /// Pictures in a window of their own, over the page they were opened from.
+    window: Option<picture_view::Window>,
     on_screen: picture_view::OnScreen,
     /// The docs a session wrote, read beside its panes (`D` in tab mode, or a
     /// click on a mention of one; backlog #311).
@@ -723,6 +727,7 @@ impl App {
             answers: kitty::Answers::default(),
             draws: None,
             picture_asked: None,
+            window: None,
             on_screen: Default::default(),
             beside: None,
             docs_on: DocsOn::Home,
@@ -1166,6 +1171,23 @@ impl App {
         }
         if self.needing_over() && !self.dialog_open() && !self.mini_open() {
             return self.needing_input(bytes).await;
+        }
+        // Pictures in a window have every key, and take no clicks.
+        if self.window.is_some() && self.window_on_top() {
+            if let Some(cut) = mouse::unfinished(&bytes) {
+                self.partial = bytes.split_off(cut);
+            }
+            let partial = std::mem::take(&mut self.partial);
+            for input in mouse::split(&bytes) {
+                match input {
+                    Input::Mouse(_) => {}
+                    Input::Bytes(keys) if self.window.is_some() => self.window_keys(&keys),
+                    // A key earlier in the read closed it.
+                    Input::Bytes(keys) => Box::pin(self.on_input(keys)).await,
+                }
+            }
+            self.partial = partial;
+            return;
         }
         // A dialog over the backlog has the keys, as over the other pages.
         if self.view.is_none()
@@ -5756,9 +5778,7 @@ impl App {
             }
             Do::Load(_) => self.run_load(),
             Do::Open(url) => self.open_url(&url),
-            Do::Picture(url, item, name) => {
-                self.open_picture(&url, item, name, remote().is_none() && links::has_desktop())
-            }
+            Do::Picture(url, shot) => self.open_picture(&url, shot, !picture_view::draws_here()),
             Do::Merge(url) => {
                 let Some(tx) = self.run_done.clone() else {
                     return;
@@ -5785,12 +5805,17 @@ impl App {
         }
     }
 
-    /// Opens a picture from `url`'s proof in the desktop's viewer; `here`: there is
-    /// one in front of you, with the daemon's files on this machine.
-    fn open_picture(&mut self, url: &str, item: u32, name: String, here: bool) {
-        if !here {
-            return self.say(check_proof::elsewhere(url));
+    /// Opens a picture from `url`'s proof in the desktop's viewer, or draws it here;
+    /// `viewer`: there is one in front of you, with the daemon's files on this machine.
+    fn open_picture(&mut self, url: &str, shot: picture_view::Kept, viewer: bool) {
+        if !viewer {
+            let (about, cant) = (prs::number(url), check_proof::elsewhere(url));
+            if let Some(w) = picture_view::Window::proof(shot, about, cant) {
+                self.ask_window(w);
+            }
+            return;
         }
+        let picture_view::Kept { item, name, .. } = shot;
         let Some(tx) = self.run_done.clone() else {
             return;
         };
@@ -5836,7 +5861,12 @@ impl App {
             }
             RunDone::Picture(said) => self.say(said),
             RunDone::Fitted(got) => self.picture_fitted(got),
-            RunDone::Mockup { id, step, got } => self.mockup_opened(id, step, got),
+            RunDone::Mockup {
+                id,
+                step,
+                got,
+                draw,
+            } => self.mockup_opened(id, step, got, draw),
             RunDone::Commented(Ok(said)) => self.say(format!("comment {said}")),
             RunDone::Commented(Err(e)) => self.say(format!("can't send it: {e}")),
         }
@@ -8811,6 +8841,7 @@ impl App {
         if let Some(page) = &mut self.chats_page {
             page.settle(&self.sessions, &self.reports);
         }
+        self.settle_window();
         let mut shown = keysheet::Shown::default();
         terminal.draw(|frame| shown = self.draw_all(frame))?;
         self.shown_keys = shown;
@@ -8974,6 +9005,12 @@ impl App {
                     now_ms(),
                     t,
                 );
+            }
+            if let Some(w) = &self.window {
+                // The footer's row stays, under it.
+                let mut body = frame.area();
+                body.height = body.height.saturating_sub(1);
+                w.draw(frame, body, self.settings.theme);
             }
             if self.needing_over() {
                 self.draw_needing(frame);
@@ -19067,10 +19104,16 @@ mod tests {
         let opened = || links::OPENED.with(|o| std::mem::take(&mut *o.borrow_mut()));
         let url = "https://github.com/o/r/pull/41";
         opened();
-        app.open_picture(url, 4, "4-1.png".into(), false);
+        let shot = || picture_view::Kept {
+            item: 4,
+            name: "4-1.png".into(),
+            title: "after".into(),
+        };
+        app.open_picture(url, shot(), false);
+        app.picture_answered(false);
         assert!(app.status.contains("on Home under \"merge PR #41\""));
         assert!(sent.lock().unwrap().is_empty() && opened().is_empty());
-        app.open_picture(url, 4, "4-1.png".into(), true);
+        app.open_picture(url, shot(), true);
         app.on_run_done(done.recv().await.unwrap());
         assert_eq!(app.status, "opened 4-1.png in your picture viewer");
         let kept = std::env::current_exe().unwrap().display().to_string();
