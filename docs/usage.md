@@ -376,8 +376,13 @@ Agents are told about it, and have the MCP tool `show_picture`. You can run it t
 mockups on the session's backlog item; you still approve those on the item.
 
 - **In the web app and on a phone** a picture or page opens in the pane, or full screen.
-- **In the TUI** `↩` opens it in your picture viewer or browser. A terminal can't show
-  pictures, so over SSH it says to open it on the web or phone.
+- **In the TUI** `↩` opens it in your picture viewer or browser. Over SSH, with no desktop,
+  or with `valk --remote`, a picture is drawn in the terminal instead, if it takes Kitty
+  graphics (Ghostty and kitty do): beside the session, then `↩` again for full size over it,
+  where the arrows or `h j k l` move around one larger than the window. `esc` goes back.
+  Other terminals say to open it on the web or phone, as every terminal does for a page.
+  Over `--remote`, both machines need a valk with this in it. One that comes to over 8 MB
+  as a PNG is shrunk to fit.
 - **A page has no network** and can't reach Valkyrie. Its styles, scripts and images have to
   be inside the one file: a library loaded from a CDN won't load.
 - **Valkyrie keeps a copy**, up to 10 MB each and the newest 50 in a conversation, until 30

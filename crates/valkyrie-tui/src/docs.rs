@@ -623,6 +623,11 @@ impl Page {
             .collect()
     }
 
+    /// The row `key` names.
+    pub(crate) fn row(&self, key: &str) -> Option<&Doc> {
+        self.listing.as_ref()?.docs.iter().find(|d| d.key == key)
+    }
+
     fn selected(&self) -> Option<&Doc> {
         self.docs().get(self.cursor).copied()
     }
@@ -1288,7 +1293,7 @@ impl Page {
         let keys = if self.search.typing {
             self.search.shown_keys()
         } else {
-            // What a session's agent showed opens on your desktop (#744).
+            // What a session's agent showed opens on your desktop (#744), or here (#771).
             let (on, does) = match self.selected().and_then(|d| Shot::from_key(&d.key)) {
                 Some(_) => ("On this picture", "open"),
                 None => ("On this doc", "read"),

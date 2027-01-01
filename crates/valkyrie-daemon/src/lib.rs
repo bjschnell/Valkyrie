@@ -1011,6 +1011,7 @@ fn new_registry(
             changed: Arc::new(Notify::new()),
             stop: Mutex::new(Arc::new(StopPipe::new()?)),
             cell_px: Mutex::default(),
+            no_images: Default::default(),
             colors: Mutex::default(),
             context_dir: state_dir.join("context"),
             agents_dir: state_dir.join("agents"),
@@ -1914,6 +1915,14 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 registry.set_quota(quota);
                 continue;
             }
+            ClientMsg::TermImages { draws } => {
+                let none = &registry.host.no_images;
+                none.store(!draws, std::sync::atomic::Ordering::Relaxed);
+                for s in registry.all() {
+                    s.set_draws(draws);
+                }
+                continue;
+            }
             ClientMsg::TermColors { session, colors } => {
                 // One session's colors don't become the default: a phone's palette
                 // must not recolor what the desktop spawns next.
@@ -2315,6 +2324,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 registry.answer_step(id, step, approved, &comment, peer),
             ),
             ClientMsg::StepImage { req, id, name } => (req, registry.step_image(id, &name)),
+            ClientMsg::ReadStepImage { req, id, name } => {
+                (req, pictures::read(registry.step_image(id, &name)).await)
+            }
             ClientMsg::ItemFacts { req, id } => (req, registry.item_facts(id).await),
             ClientMsg::TakeStep {
                 req,
@@ -2513,6 +2525,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, registry.show_pictures(session, show, peer).await)
             }
             ClientMsg::Pictures { req, session } => (req, registry.pictures(session, peer).await),
+            ClientMsg::ReadPicture { req, session, id } => {
+                let path = registry.picture_file(session, id, peer).await;
+                (req, pictures::read(path).await)
+            }
             ClientMsg::PictureFile { req, session, id } => {
                 (req, registry.picture_file(session, id, peer).await)
             }

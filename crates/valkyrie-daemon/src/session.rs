@@ -122,6 +122,8 @@ pub struct Host {
     pub stop: Mutex<Arc<StopPipe>>,
     /// The last cell size in pixels a client reported; new sessions start with it.
     pub cell_px: Mutex<Option<(u16, u16)>>,
+    /// The last client to say so has a terminal that draws no images.
+    pub no_images: std::sync::atomic::AtomicBool,
     /// The last colors a client reported; new sessions answer color queries with them.
     pub colors: Mutex<Option<valkyrie_proto::TermColors>>,
     /// The decision store, exported so `valk context hook` reads this
@@ -708,6 +710,7 @@ impl Session {
         if let Some(cell) = cell {
             screen.set_cell_pixels(cell);
         }
+        screen.set_draws(!host.no_images.load(std::sync::atomic::Ordering::Relaxed));
         screen.set_colors(host.colors.locked().clone());
         let mut state = State {
             screen,
@@ -859,6 +862,7 @@ impl Session {
         if let Some(cell) = *host.cell_px.locked() {
             screen.set_cell_pixels(cell);
         }
+        screen.set_draws(!host.no_images.load(std::sync::atomic::Ordering::Relaxed));
         screen.set_colors(host.colors.locked().clone());
         let now = now_ms();
         let log = append_private(&saved.events)?;
@@ -2371,6 +2375,11 @@ impl Session {
         }
     }
 
+    /// Whether programs in this session are told their terminal draws images.
+    pub fn set_draws(&self, draws: bool) {
+        self.state.locked().screen.set_draws(draws);
+    }
+
     /// The colors programs in this session are told their terminal has.
     pub fn set_colors(&self, colors: Option<valkyrie_proto::TermColors>) {
         self.state.locked().screen.set_colors(colors);
@@ -3630,6 +3639,7 @@ mod tests {
             changed: Arc::default(),
             stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
             cell_px: Mutex::default(),
+            no_images: Default::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
@@ -3715,6 +3725,7 @@ mod tests {
             changed: Arc::default(),
             stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
             cell_px: Mutex::default(),
+            no_images: Default::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
@@ -3974,6 +3985,7 @@ mod tests {
             changed: Arc::default(),
             stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
             cell_px: Mutex::default(),
+            no_images: Default::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
@@ -4022,6 +4034,7 @@ mod tests {
             changed: Arc::default(),
             stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
             cell_px: Mutex::default(),
+            no_images: Default::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
@@ -4096,6 +4109,7 @@ mod tests {
             changed: Arc::default(),
             stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
             cell_px: Mutex::default(),
+            no_images: Default::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),

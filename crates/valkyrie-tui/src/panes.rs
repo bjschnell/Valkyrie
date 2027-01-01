@@ -194,6 +194,8 @@ impl App {
         if self.view.is_some() {
             self.reset_outer_modes();
         }
+        // Another TUI may have said otherwise of its own terminal since.
+        self.report_draws();
         // Set the panes before the request so the snapshots pushed right after the
         // reply land in them.
         self.layout = layout;

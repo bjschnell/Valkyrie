@@ -547,6 +547,13 @@ pub enum ClientMsg {
         width: u16,
         height: u16,
     },
+    /// Whether the client's terminal draws Kitty graphics (backlog #771), so a program
+    /// that asks one of these sessions gets silence, as that terminal would give, and
+    /// not a yes nothing comes of. For every session, by the client that said it last.
+    /// No reply.
+    TermImages {
+        draws: bool,
+    },
     /// The colors the client draws a session with, so a program that asks the
     /// terminal for its background or palette (OSC 4/10/11) gets the answer a real
     /// terminal would give. With `session`, that session only; without, the default
@@ -830,6 +837,13 @@ pub enum ClientMsg {
     /// Where an image a step on an item kept is, by its stored name, on the
     /// daemon's machine. Replies `Text`, the path.
     StepImage {
+        req: ReqId,
+        id: u32,
+        name: String,
+    },
+    /// That image itself, for a client on another machine (backlog #771). Replies
+    /// `Bytes`.
+    ReadStepImage {
         req: ReqId,
         id: u32,
         name: String,
@@ -1255,6 +1269,13 @@ pub enum ClientMsg {
         session: SessionId,
         id: u32,
     },
+    /// The picture itself, for a client on another machine, which `PictureFile`'s
+    /// path is no use to (backlog #771). Replies `Bytes`.
+    ReadPicture {
+        req: ReqId,
+        session: SessionId,
+        id: u32,
+    },
     /// The web app's read (protocol 33): a doc by the `key` a list
     /// gave it, never by path, and never writing to the file (a doc with no id
     /// stays without one). Replies `Doc`.
@@ -1665,6 +1686,10 @@ pub enum Reply {
     },
     Text {
         text: String,
+    },
+    /// A file's bytes, in base64.
+    Bytes {
+        data: String,
     },
     /// What `ClientMsg::Doctor` found, hidden findings too, and what its `fix`
     /// did, a line each.

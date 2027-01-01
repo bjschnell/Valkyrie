@@ -31,6 +31,11 @@ pub struct Tui {
 impl Tui {
     /// The TUI on a fresh daemon, once `ready` has set that up, on its first screen.
     pub fn open(name: &str, size: (u16, u16), ready: impl FnOnce(&Setup)) -> Tui {
+        Tui::open_as(name, size, "", ready)
+    }
+
+    /// As `open`, with `how` it's started: variables to set, then `|` and arguments.
+    pub fn open_as(name: &str, size: (u16, u16), how: &str, ready: impl FnOnce(&Setup)) -> Tui {
         let dir = std::env::temp_dir().join(format!("valk-tui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let setup = Setup {
@@ -77,7 +82,7 @@ impl Tui {
         assert!(started.status.success(), "{started:?}");
         let (terminal, pushes) = rt.block_on(Client::connect(&socket)).unwrap();
         let id = rt
-            .block_on(terminal.spawn(setup.spec(size)))
+            .block_on(terminal.spawn(setup.spec(size, how)))
             .expect("the TUI starts")
             .id;
         let tui = Tui {
@@ -108,6 +113,34 @@ impl Tui {
         };
         let within = async { tokio::time::timeout(Duration::from_secs(20), next).await };
         self.rt.block_on(within).expect("a picture")
+    }
+
+    /// The first command for the terminal's pictures with `want` in it, once `keys`
+    /// are pressed: its column and row, and its data.
+    #[track_caller]
+    pub fn draws(&mut self, keys: &str, want: &str) -> (u16, u16, String) {
+        self.keys(keys);
+        let pushes = &mut self.pushes;
+        let next = async {
+            loop {
+                if let ServerMsg::Graphics { x, y, data, .. } = pushes.recv().await.unwrap()
+                    && data.contains(want)
+                {
+                    return (x, y, data);
+                }
+            }
+        };
+        let within = async { tokio::time::timeout(Duration::from_secs(20), next).await };
+        let got = self.rt.block_on(within);
+        got.unwrap_or_else(|_| panic!("after {keys:?}, no {want:?} on:\n{}", self.screen()))
+    }
+
+    /// Looks at the terminal from here on, for `draws`; `can`: whether it draws.
+    pub fn watch(&mut self, size: (u16, u16), can: bool) {
+        self.terminal.term_images(can).unwrap();
+        let (cols, rows) = size;
+        let attach = self.terminal.attach(self.id, Size { cols, rows });
+        self.rt.block_on(attach).unwrap();
     }
 
     /// The screen, column for column.
@@ -280,10 +313,15 @@ impl Setup {
     }
 
     /// The TUI, as the terminal's session. It isn't told it is in one.
-    fn spec(&self, (cols, rows): (u16, u16)) -> SpawnSpec {
+    fn spec(&self, (cols, rows): (u16, u16), how: &str) -> SpawnSpec {
+        let (vars, args) = how.split_once('|').unwrap_or((how, ""));
+        let vars = match vars {
+            "" => String::new(),
+            vars => format!("export {vars}; "),
+        };
         let line = format!(
             "for v in $(env | grep -o '^VALK_[A-Z_]*'); do unset $v; done; \
-             export VALK_FOLLOW_MAIN=off VALK_SOCKET={}; exec {BIN}",
+             export VALK_FOLLOW_MAIN=off VALK_SOCKET={}; {vars}exec {BIN} {args}",
             self.dir.join(ON).display()
         );
         let env = self.env();
