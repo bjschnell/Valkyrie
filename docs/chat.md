@@ -1,7 +1,7 @@
 # Chat
 
 Not everything is work in a repository. **Chat** is a section of its own
-(the second tab on the phone, `g c` in either app) for asking an agent
+(in the phone's bottom bar, `g c` in either app) for asking an agent
 anything. A chat runs in a home folder, `~/assistant` unless you change it,
 with the short start (the lean profile), on Claude Code pinned to Sonnet.
 

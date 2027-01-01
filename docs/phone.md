@@ -62,7 +62,7 @@ Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.
 
 To add another device, such as the app installed on your Home Screen (on iPhone
-it can't open the QR link) or a laptop, open **Settings → Add a device** (the gear at the top of Home on a phone, at the foot of the rail on a desktop)
+it can't open the QR link) or a laptop, open **Settings → Add a device** (under **More** in the bottom bar on a phone, at the foot of the rail on a desktop)
 in an app that's already paired, or press `p` in `valk`. Type the short code it shows into the
 new device's pairing screen.
 
@@ -89,6 +89,9 @@ has the mouse).
 Pictures and HTML mockups an agent shows with `valk show` are in the same place, above its
 docs ([more](usage.md#pictures-and-mockups-an-agent-shows-you)). In one, Previous and Next
 (or the left and right arrow keys) go through the rest, and Full screen gives it the window.
+
+A phone's bottom bar has Home, Flow, Backlog, Chat and **More**, which opens a menu
+with Jobs, Memory, History and Settings. A desktop has them all on the rail.
 
 On a wide screen the session list stays beside a session opened from Home. Opened
 from anywhere else (Flow, Watch, a backlog item), the session has the full width, and

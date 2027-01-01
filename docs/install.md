@@ -342,7 +342,7 @@ answers them together, after showing you each one.
 **Install it and get notifications.** On iPhone, open the link in Safari, tap Share →
 Add to Home Screen, and open Valkyrie from the Home Screen. iOS only offers
 notifications to an installed app. On Android, use Chrome's Install app. Then open
-Settings in the app (the gear at the top of Home on a phone, at the foot of the rail on a desktop) and turn notifications on. You'll get one when an agent needs you,
+Settings in the app (under **More** in the bottom bar on a phone, at the foot of the rail on a desktop) and turn notifications on. You'll get one when an agent needs you,
 finishes or stops while you're away: no typing at any session for 90 seconds, and the
 app not open. Notifications need the HTTPS address, and the web server has to keep running to send
 them.
