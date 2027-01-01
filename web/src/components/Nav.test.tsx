@@ -120,6 +120,14 @@ describe("More, on a phone (#806)", () => {
     expect([page.hash(), list()]).toEqual(["#/chat", null]);
   });
 
+  it("stays open when the move before it is told late", async () => {
+    await open();
+    await page.click("More");
+    window.dispatchEvent(new Event("hashchange"));
+    await page.pass();
+    expect(list()).toBeTruthy();
+  });
+
   it("works from the keyboard", async () => {
     await open();
     more().focus();

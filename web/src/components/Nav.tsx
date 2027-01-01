@@ -202,20 +202,24 @@ function More({ at }: { at: NavKey | null }) {
 
   useEffect(() => {
     if (!open) return;
-    const close = () => setOpen(false);
+    // Only a move since it opened: the event of the one before can come late.
+    const from = location.hash;
+    const onMove = () => {
+      if (location.hash !== from) setOpen(false);
+    };
     // Before the page's own Esc, which would leave the page too.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
       button.current?.focus();
-      close();
+      setOpen(false);
     };
     window.addEventListener("keydown", onKey, true);
-    window.addEventListener("hashchange", close);
+    window.addEventListener("hashchange", onMove);
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("hashchange", close);
+      window.removeEventListener("hashchange", onMove);
     };
   }, [open]);
 
