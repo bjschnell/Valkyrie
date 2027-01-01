@@ -496,6 +496,64 @@ describe("its menu", () => {
     expect(page.home.got("kill")).toEqual([]);
   });
 
+  const shipped = () => page.home.got("change_item");
+  const onItem = (more: object = {}, ...others: object[]) =>
+    page.push(page.home, { t: "items", items: [item(4, { boot: 1, sessions: [1], ...more }), ...(others as ReturnType<typeof item>[])] });
+
+  it("ships its item on the second tap, stays, and offers to close", async () => {
+    await open({ info: { status: { state: "idle" } }, ready: (p) => {
+      p.home.answers.change_item = { t: "item", item: { number: 4, title: "x" } };
+      p.home.answers.close_out = { t: "text", text: "closed" };
+    } });
+    await onItem();
+    await menu("Ship #4");
+    expect(shipped()).toEqual([]);
+    await menu("Ship #4? · Tap again");
+    expect(shipped()).toEqual([{ t: "change_item", id: 4, change: { do: "status", status: "shipped" } }]);
+    expect(page.toast()).toContain("Shipped #4");
+    expect(page.home.got("close_out")).toEqual([]);
+    expect(screen.queryByRole("menu")).toBeNull();
+    const offer = page.state().toast!.action!;
+    expect(offer.label).toBe("Close");
+    offer.run();
+    await page.pass();
+    expect(page.home.got("close_out")).toEqual([{ t: "close_out", session: 1, act: "close" }]);
+    expect(page.hash()).toBe("#/");
+  });
+
+  it("says what shipping leaves behind before the second tap", async () => {
+    await open({ info: { status: { state: "working" } } });
+    await onItem({ pr: "https://github.com/o/r/pull/7" }, item(5, { parent: 4 }));
+    await menu("Ship #4");
+    expect(screen.getByRole("menuitem", { name: /^Ship/ }).textContent).toBe(
+      "Ship #4? · PR #7 not seen merged · 1 piece open · agent still working · Tap again",
+    );
+    // Close asks for its own two taps.
+    await menu("Close");
+    expect(screen.getByRole("menuitem", { name: /^Ship/ }).textContent).toBe("Ship #4");
+  });
+
+  it("says why it wasn't shipped, and offers no Close", async () => {
+    await open({ ready: (p) => (p.home.answers.change_item = new Error("its draft waits on you")) });
+    await onItem();
+    await menu("Ship #4");
+    await menu(/Tap again/);
+    expect(page.toast()).toBe("Can't ship #4: its draft waits on you");
+    expect(page.state().toast!.action).toBeUndefined();
+  });
+
+  it("has nothing to ship on no item or a closed one, and closes a shipped one's worktree with it", async () => {
+    await open({ ready: (p) => (p.home.answers.close_out = { t: "text", text: "closed" }) });
+    await page.click("Session menu");
+    expect(screen.queryByRole("menuitem", { name: /^Ship/ })).toBeNull();
+    await onItem({ status: "shipped", checkout: "/w/app-4" });
+    expect(screen.queryByRole("menuitem", { name: /^Ship/ })).toBeNull();
+    await menu("Close");
+    await menu(/Tap again/);
+    expect(page.home.got("close_out")).toEqual([{ t: "close_out", session: 1, act: "close" }]);
+    expect(page.home.got("kill")).toEqual([]);
+  });
+
   it("goes away with a tap beside it", async () => {
     await open();
     await page.click("Session menu");

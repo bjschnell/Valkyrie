@@ -403,6 +403,45 @@ impl SessionWork<'_> {
     }
 }
 
+/// What shipping `item` from its session leaves behind, for the confirm (backlog
+/// #792): a pull request not seen merged (`work`, the session's checked read, may
+/// know of a merge before the item does), pieces still open, an agent mid-turn.
+/// Mirrored by `shipWarnings` in web/src/lib/backlog.ts.
+pub fn ship_warnings(
+    item: &Item,
+    items: &[Item],
+    state: crate::AgentState,
+    work: Option<&crate::Work>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let merged = item.pr_merged || work.is_some_and(|w| w.stage == Some(crate::Stage::Merged));
+    if let Some(url) = item.pr.as_deref().filter(|_| !merged) {
+        out.push(format!("{} not seen merged", crate::flow::pr_name(url)));
+    }
+    let (done, all) = item.progress(items);
+    match all - done {
+        0 => {}
+        1 => out.push("1 piece open".into()),
+        n => out.push(format!("{n} pieces open")),
+    }
+    if state == crate::AgentState::Working {
+        out.push("agent still working".into());
+    }
+    out
+}
+
+/// Whether closing `session` may take a worktree away: an item of its shipped and
+/// still has one (backlog #792). Closed through `CloseOut`, it goes if it's clean
+/// and merged.
+pub fn shipped_checkout(items: &[Item], boot: u64, session: SessionId) -> bool {
+    items.iter().any(|i| {
+        i.status == ItemStatus::Shipped
+            && i.checkout.is_some()
+            && i.boot == boot
+            && i.sessions.contains(&session)
+    })
+}
+
 /// The work of `session` on the daemon `boot`: the item it joined last, then its
 /// pieces, what it comes after and the other pieces of its parent (required: its
 /// chain, #362), then what the session filed (related). Shipped and dropped rows stay, after the rest, so a finished

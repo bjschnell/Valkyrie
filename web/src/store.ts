@@ -1571,6 +1571,17 @@ export async function closeOut(id: SessionId, act: CloseAct, host: string = HOME
   }
 }
 
+/** Ships the item a session is on (#792), at once: the offer to close that follows needs
+ * it shipped. `onClose`: what that offer does. Refused, it says why and offers nothing. */
+export async function shipHere(item: Item, host: string, onClose: () => void): Promise<void> {
+  try {
+    await sendChange(item.id, { do: "status", status: "shipped" }, host);
+    toast(`Shipped #${item.number}`, { label: "Close", run: onClose });
+  } catch (e) {
+    toast(`Can't ship #${item.number}: ${(e as Error).message}`);
+  }
+}
+
 export async function kill(id: SessionId, host: string = HOME): Promise<void> {
   await connOf(host)
     ?.request({ t: "kill", session: id })

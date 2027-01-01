@@ -488,6 +488,9 @@ struct App {
     /// Tab mode: the next key acts on the attached tab (split, rename, …) rather
     /// than going to the program.
     tab_mode: bool,
+    /// The item a first `X` in tab mode offered to ship: a second one ships it
+    /// (backlog #792), and any other key forgets it.
+    session_ship: Option<u32>,
     /// What an agent asks you to accept, open to read and answer.
     ask: Option<asks::Dialog>,
     /// The tab attached before this one, for Alt-p.
@@ -735,6 +738,7 @@ impl App {
             new_proposals: ping::Proposals::default(),
             partial: Vec::new(),
             tab_mode: false,
+            session_ship: None,
             ask: None,
             previous: None,
             parked: None,
@@ -1655,6 +1659,7 @@ impl App {
             let after = bytes[i + len..].to_vec();
             if action == Action::Tabs {
                 self.tab_mode = true;
+                self.session_ship = None;
                 return Box::pin(self.tab_keys(&after)).await;
             }
             self.on_direct(action).await;
@@ -1690,6 +1695,7 @@ impl App {
                 let after = &rest[i + len..];
                 if action == Action::Tabs {
                     self.tab_mode = true;
+                    self.session_ship = None;
                     // Keys typed right after ^\ in the same read belong to the strip.
                     return Box::pin(self.tab_keys(after)).await;
                 }
@@ -1942,6 +1948,7 @@ impl App {
     async fn tab_keys(&mut self, mut keys: &[u8]) {
         let toggle = self.settings.keys.get(Action::Tabs).map(Key::bytes);
         while self.tab_mode && !keys.is_empty() {
+            let armed = self.session_ship.take();
             // Tab mode's own key gives the keyboard back.
             if let Some(toggle) = &toggle
                 && keys.starts_with(toggle)
@@ -1990,6 +1997,24 @@ impl App {
                         None => self.say("this session isn't on a backlog item".into()),
                     }
                     return;
+                }
+                // Ships the item it's on, pressed twice; the session stays.
+                b"X" => {
+                    let item = self.view.as_ref().and_then(|v| self.open_item_on(v.id));
+                    match item.map(|i| i.id) {
+                        Some(id) if armed == Some(id) => {
+                            self.tab_mode = false;
+                            self.ship_here(id).await;
+                            return;
+                        }
+                        // The panel's row asks, with what it would leave behind.
+                        Some(id) => self.session_ship = Some(id),
+                        None => {
+                            self.tab_mode = false;
+                            self.say("this session isn't on an open backlog item".into());
+                            return;
+                        }
+                    }
                 }
                 // Where its item is: its feature in Features, and itself in Flow (backlog
                 // #752). Esc there comes back to the session.
@@ -2746,6 +2771,47 @@ impl App {
             .filter(|i| !i.closed())
     }
 
+    /// What `X` in the panel over session `id` does: `ship #4`, or once pressed, the
+    /// confirm, and under it what shipping leaves behind (backlog #792).
+    fn ship_row(&self, id: SessionId) -> Option<(String, String)> {
+        let item = self.open_item_on(id)?;
+        if self.session_ship != Some(item.id) {
+            return Some((format!("ship #{}", item.number), String::new()));
+        }
+        let s = self.sessions.iter().find(|s| s.id == id)?;
+        let left =
+            valkyrie_proto::ship_warnings(item, &self.items, s.status.state, s.work.as_ref());
+        let asks = format!("ship #{}? X again", item.number);
+        Some((asks, left.join(" · ")))
+    }
+
+    /// Ships item `id` from its session, which stays; says how to close it.
+    async fn ship_here(&mut self, id: u32) {
+        let ship = ItemChange::Status {
+            status: valkyrie_proto::ItemStatus::Shipped,
+        };
+        let said = match self.client.change_item(id, ship).await {
+            Ok((item, _)) => {
+                let close = self.settings.keys.get(Action::Close).map(Key::label);
+                let close = close.map(|k| format!(" · {k} closes the tab"));
+                format!("shipped #{}{}", item.number, close.unwrap_or_default())
+            }
+            Err(e) => format!("can't ship it: {e:#}"),
+        };
+        self.say(said);
+    }
+
+    /// Ends session `id`. On an item that shipped, its worktree goes too if it's
+    /// clean and merged (backlog #792); says what happened to it.
+    async fn end_session(&self, id: SessionId) -> Result<Option<String>> {
+        if valkyrie_proto::shipped_checkout(&self.items, self.boot(), id) {
+            let said = self.client.close_out(id, CloseAct::Close).await?;
+            return Ok(Some(said));
+        }
+        self.client.kill(id).await?;
+        Ok(None)
+    }
+
     /// The feature the item `id` is on is a piece of (backlog #752).
     fn feature_of(&self, id: SessionId) -> Option<u32> {
         let work = valkyrie_proto::session_work(&self.items, self.boot(), id);
@@ -2787,6 +2853,7 @@ impl App {
         match click {
             BarClick::Action(Action::Tabs) => {
                 self.tab_mode = true;
+                self.session_ship = None;
             }
             BarClick::Action(action) => self.on_direct(action).await,
             BarClick::Help => self.help = true,
@@ -3010,9 +3077,11 @@ impl App {
         }
         let attached = self.pane_ids().contains(&id);
         let next = self.beside(id);
+        let mut said = Vec::new();
         for &pane in &ids {
-            if let Err(e) = self.client.kill(pane).await {
-                return self.say(format!("close failed: {e:#}"));
+            match self.end_session(pane).await {
+                Ok(s) => said.extend(s),
+                Err(e) => return self.say(format!("close failed: {e:#}")),
             }
         }
         if attached {
@@ -3022,6 +3091,9 @@ impl App {
             }
         }
         self.refresh().await;
+        if !said.is_empty() {
+            self.say(said.join("; "));
+        }
     }
 
     /// Kills a session. Closing the attached one moves to the tab beside it, or
@@ -3030,13 +3102,17 @@ impl App {
         // A pane of a split tab: the tab stays, and a neighbor takes the room.
         let attached = self.pane_ids().contains(&id) && self.others.is_empty();
         let next = self.beside(id);
-        if let Err(e) = self.client.kill(id).await {
-            return self.say(format!("close failed: {e:#}"));
-        }
+        let said = match self.end_session(id).await {
+            Ok(said) => said,
+            Err(e) => return self.say(format!("close failed: {e:#}")),
+        };
         if attached {
             self.leave(id, next).await;
         }
         self.refresh().await;
+        if let Some(said) = said {
+            self.say(said);
+        }
     }
 
     /// The attached session ended. One that leaves the tabs (a shell, anything that
@@ -4574,10 +4650,13 @@ impl App {
         let session = self.view.as_ref().map(|v| v.id);
         let in_feature = session.is_some_and(|s| self.feature_of(s).is_some());
         let in_flow = session.is_some_and(|s| self.flowing_on(s).is_some());
+        let (ship, leaves) = session.and_then(|s| self.ship_row(s)).unwrap_or_default();
         let own = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
             rows.iter()
                 .filter(|(k, _)| match *k {
                     "I" => on_item,
+                    "X" => !ship.is_empty(),
+                    "" => !leaves.is_empty(),
                     "a" => self.ask_row(),
                     "f F" => in_feature && in_flow,
                     "f" => in_feature && !in_flow,
@@ -4607,6 +4686,8 @@ impl App {
                     ("p", "pane menu"),
                     ("r", "rename"),
                     ("I", "the item's intent, in your editor"),
+                    ("X", &ship),
+                    ("", &leaves),
                     // One row for both: at 80x24 the panel has no room for two.
                     ("f F", "its feature · see it in Flow"),
                     ("f", "its feature, in Features"),
@@ -6231,8 +6312,10 @@ impl App {
                     // Its shipped items' clean worktrees go with it.
                     return self.close_act(CloseAct::Close).await;
                 }
-                if let Err(e) = self.client.kill(id).await {
-                    self.status = format!("close failed: {e:#}");
+                match self.end_session(id).await {
+                    Ok(Some(said)) => self.status = said,
+                    Ok(None) => {}
+                    Err(e) => self.status = format!("close failed: {e:#}"),
                 }
                 self.refresh().await;
             }
@@ -22225,6 +22308,102 @@ mod tests {
         // The last one shipped: it's on none, though the first is still open.
         app.items[1].status = valkyrie_proto::ItemStatus::Shipped;
         assert!(app.open_item_on(1).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `^\` `X` ships the item the session is on, pressed twice: the first asks, with
+    /// what shipping leaves behind. The session stays (backlog #792).
+    #[tokio::test]
+    async fn x_twice_in_the_actions_ships_the_item() {
+        use valkyrie_proto::{ClientMsg, ItemStatus};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-ship-{}", std::process::id()));
+        let mut working = info(1);
+        working.status.state = AgentState::Working;
+        let (mut app, sent) = answering_app(&dir, vec![working]).await;
+        let ships = |sent: &Sent| {
+            let sent = sent.lock().unwrap();
+            let ships = sent.iter().filter(|m| {
+                let ItemChange::Status { status } = (match m {
+                    ClientMsg::ChangeItem { id: 4, change, .. } => change,
+                    _ => return false,
+                }) else {
+                    return false;
+                };
+                *status == ItemStatus::Shipped
+            });
+            ships.count()
+        };
+        let mut item = backlog::tests::item(4, 1);
+        (item.boot, item.sessions) = (app.boot(), vec![1]);
+        item.pr = Some("https://github.com/o/r/pull/7".into());
+        let mut piece = backlog::tests::item(5, 1);
+        piece.parent = Some(4);
+        app.items = vec![item, piece];
+        app.view = Some(Attached::new(1, "proj1".into(), None));
+
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(
+            rows.contains("ship #4") && !rows.contains("ship #4?"),
+            "{rows}"
+        );
+        // Every row fits still.
+        assert!(
+            rows.contains("find a session") && !rows.contains("more"),
+            "{rows}"
+        );
+        app.on_input(b"X".to_vec()).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        let left = "PR #7 not seen merged · 1 piece open · agent still working";
+        for says in ["ship #4? X again", left] {
+            assert!(rows.contains(says), "{rows}");
+        }
+        assert_eq!(ships(&sent), 0);
+
+        // Out of the actions and back, or another key between: it asks again.
+        app.on_input(vec![TABS_KEY]).await;
+        app.on_input(vec![TABS_KEY, b'X', b'm', b'X']).await;
+        assert_eq!(ships(&sent), 0);
+        app.on_input(b"X".to_vec()).await;
+        assert_eq!(ships(&sent), 1);
+        assert!(!app.tab_mode);
+        assert_eq!(app.view.as_ref().unwrap().id, 1, "the session stays");
+
+        // Shipped: nothing to ship, and the panel doesn't say so.
+        app.items[0].status = ItemStatus::Shipped;
+        app.on_input(vec![TABS_KEY]).await;
+        assert!(!whole(&mut app, 100, 30).join("\n").contains("ship #"));
+        app.on_input(b"X".to_vec()).await;
+        let said = &app.view.as_ref().unwrap().notice.as_ref().unwrap().0;
+        assert!(said.contains("isn't on an open backlog item"), "{said}");
+        assert_eq!(ships(&sent), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Closing a session whose item shipped goes through the close-out, which takes
+    /// its worktree away; any other is only killed (backlog #792).
+    #[tokio::test]
+    async fn closing_a_shipped_items_session_tidies_its_worktree() {
+        use valkyrie_proto::{ClientMsg, ItemStatus};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-tidy-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1), info(2)]).await;
+        app.sessions = vec![info(1), info(2)];
+        let mut item = backlog::tests::item(4, 1);
+        (item.boot, item.sessions) = (app.boot(), vec![1]);
+        item.status = ItemStatus::Shipped;
+        item.checkout = Some("/w/app-4".into());
+        app.items = vec![item];
+        app.close_tab(1).await;
+        app.close_tab(2).await;
+        let sent = sent.lock().unwrap();
+        let ended: Vec<_> = (sent.iter())
+            .filter_map(|m| match m {
+                ClientMsg::CloseOut { session, .. } => Some(("tidy", *session)),
+                ClientMsg::Kill { session, .. } => Some(("kill", *session)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, [("tidy", 1), ("kill", 2)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

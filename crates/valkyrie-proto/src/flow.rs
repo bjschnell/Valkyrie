@@ -509,7 +509,7 @@ pub fn pr_number(url: &str) -> Option<u32> {
 }
 
 /// `PR #523` from its URL.
-fn pr_name(url: &str) -> String {
+pub(crate) fn pr_name(url: &str) -> String {
     pr_number(url).map_or_else(|| "the PR".into(), |n| format!("PR #{n}"))
 }
 

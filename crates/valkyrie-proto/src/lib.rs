@@ -65,7 +65,8 @@ pub use backlog::{
 };
 pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
-    NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
+    NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work, ship_warnings,
+    shipped_checkout,
 };
 pub use bug_steps::Unreproduced;
 pub use chat::{

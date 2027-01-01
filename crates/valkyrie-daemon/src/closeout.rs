@@ -409,6 +409,98 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An item shipped from its session before its branch merged (backlog #792):
+    /// closing the session keeps the worktree, and says why.
+    #[tokio::test]
+    async fn closing_keeps_a_shipped_items_unmerged_work() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-closekeep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        let dir = valkyrie_proto::canonical(&dir).unwrap();
+        let git = |at: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(at)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let main = dir.join("app");
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(
+            &main,
+            &["worktree", "add", "-q", "-b", "fix/1-a", "../app-1"],
+        );
+        let at = dir.join("app-1");
+        git(&at, &["commit", "-q", "--allow-empty", "-m", "not merged"]);
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "exec sleep 30".into()],
+            cwd: Some(at.clone()),
+            name: None,
+            size: Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+            ..Default::default()
+        };
+        let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let item = {
+            let b = registry.backlog.locked();
+            let new = NewItem {
+                title: "item 1".into(),
+                cwd: Some(main.clone()),
+                ..Default::default()
+            };
+            let id = b.add(&new, "human", 1).unwrap().id;
+            let open = ItemChange::Status {
+                status: ItemStatus::Open,
+            };
+            b.change(id, &open, 1).unwrap();
+            let checkout = Some(("fix/1-a".to_owned(), at.clone()));
+            b.launched(id, info.id, registry.boot, &[], checkout, 1)
+                .unwrap()
+        };
+        // Shipped while the session ran in it: the worktree stayed (#238).
+        let shipped = ItemChange::Status {
+            status: ItemStatus::Shipped,
+        };
+        registry
+            .backlog
+            .locked()
+            .change(item.id, &shipped, 2)
+            .unwrap();
+        assert!(at.exists());
+
+        let Reply::Text { text } = registry
+            .close_out(info.id, CloseAct::Close, None)
+            .await
+            .unwrap()
+        else {
+            panic!("no text");
+        };
+        assert!(text.starts_with("closed"), "{text}");
+        assert!(text.contains("not merged"), "{text}");
+        assert!(at.exists(), "{text}");
+        let card = registry.backlog.locked().get(item.id).unwrap();
+        assert!(card.checkout.is_some(), "the card still says where it is");
+        assert!(registry.get(info.id).is_err(), "the session is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Three sessions the user closed soon after they read all clear propose an
     /// auto-close policy. Accepted, a session that reads all clear says it'll
     /// close, and once it has for ten minutes the watcher closes it and takes its
