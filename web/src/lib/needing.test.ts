@@ -14,7 +14,7 @@ interface Case {
 
 const session = (id: number, stand?: string, more: object = {}) =>
   ({ id, name: `s${id}`, exited: null, stand, status: { state: "idle", since_ms: 0 }, ...more }) as unknown as SessionInfo;
-const none = { queue: [], proposals: [], launches: [], items: [] };
+const none = { queue: [], proposals: [], items: [] };
 
 /** A case's rows as Needs you has them, one host's. */
 const waits = (rows: Case["rows"]) => ({

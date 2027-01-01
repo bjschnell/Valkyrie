@@ -8,7 +8,7 @@ import { canDictate, dictate, type Dictation } from "../lib/dictation";
 import { composing } from "../lib/keys";
 import { launchItem, startTask, toast, useApp } from "../store";
 import type { Item } from "../proto";
-import { AgentChip, composerDraft, lastRepo, RepoChip, rememberedRan, rememberStart, setComposerDraft, useOffered } from "./Composer";
+import { AgentChip, composerDraft, lastRepo, RepoChip, rememberedRan, rememberStart, setComposerDraft } from "./Composer";
 import { useRepos } from "./Repos";
 import { MAC, useWide } from "./Terminal";
 import { QuotaMeter } from "./Quota";
@@ -27,7 +27,6 @@ export function StartAgents() {
   const sessions = useApp((s) => s.sessions);
   const boot = useApp((s) => s.boot);
   const status = useApp((s) => s.status);
-  const offered = useOffered();
   const { list } = useRepos();
   const ctx: Context = {
     repos: (list?.repos ?? []).map((r) => r.path),
@@ -89,7 +88,7 @@ export function StartAgents() {
     fitText(el, 160);
   }, [adding]);
 
-  const picks = pickable(items, sessions, boot, offered, wide ? 6 : 8);
+  const picks = pickable(items, sessions, boot, wide ? 6 : 8);
   const inRows = useMemo(() => new Set(rows.flatMap((r) => (r.item === null ? [] : [r.item]))), [rows]);
   // Drawn once (decision #77, rule 3): a picked item is a row, not a pick too.
   const left = picks.filter((f) => !inRows.has(f.item.id));

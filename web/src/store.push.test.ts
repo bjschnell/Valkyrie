@@ -273,12 +273,6 @@ describe("two hosts' sessions of one number", () => {
     w.home.release();
     expect(await late).toBeNull();
   });
-
-  it("one launched is told the colors on its own host", async () => {
-    w.box.answers.answer_launch = { t: "session", info: { id: 12 } };
-    await w.store.answerLaunch({ id: 5, project: "/app" } as never, true, "box");
-    expect([w.home.got("term_colors"), w.box.got("term_colors").length]).toEqual([[], 1]);
-  });
 });
 
 describe("an ended chat", () => {

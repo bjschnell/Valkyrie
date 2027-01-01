@@ -4,7 +4,7 @@
 //! (`auth::Scope::Watch`, kept in `watch.json`), this server follows that host's
 //! `/ws` through its host listener, read-only, and pushes what needs you there
 //! by `notify`'s rules (`Watch::take`), tagged with the host (`Note::on_host`):
-//! waiting sessions, decisions, ready items and proposed jobs (#524), reports,
+//! waiting sessions, decisions and proposed jobs (#524), reports,
 //! a disk running low (#542).
 //!
 //! It's a client of the far daemon, as a phone is, never the home daemon talking

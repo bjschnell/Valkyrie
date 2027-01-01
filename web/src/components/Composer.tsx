@@ -82,12 +82,6 @@ export function focusComposer(): void {
   } else wanted = true;
 }
 
-/** The launch offers' items: drawn in Needs you already, so not again here. */
-export function useOffered(): Set<number> {
-  const launches = useApp((s) => s.launches);
-  return useMemo(() => new Set(launches.map((l) => l.item)), [launches]);
-}
-
 /**
  * The home composer (backlog #275): what the Inbox shows when nothing is picked.
  * One box, never focused until asked (`n`, `/`, a click), so the Inbox's keys stay
@@ -522,9 +516,8 @@ export function ReadyList({ compact = false }: { compact?: boolean }) {
   const items = useApp((s) => s.items);
   const sessions = useApp((s) => s.sessions);
   const boot = useApp((s) => s.boot);
-  const offered = useOffered();
-  const ready = readyItems(items, sessions, boot, offered);
-  const all = readyItems(items, sessions, boot, offered, Infinity).length;
+  const ready = readyItems(items, sessions, boot);
+  const all = readyItems(items, sessions, boot, Infinity).length;
   const [busy, setBusy] = useState<number | null>(null);
   if (ready.length === 0) return null;
 

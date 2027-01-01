@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { headingSays, GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
+import { headingSays, GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
 import { workState } from "./flow";
-import type { AgentState, Item, LaunchOffer, SessionInfo, Stage } from "../proto";
+import type { AgentState, Item, SessionInfo, Stage } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
   id: 1,
@@ -454,17 +454,6 @@ describe("repo filter", () => {
   it("names repositories that share a name by their path", () => {
     const other = item({ id: 5, project: "/work/valkyrie" });
     expect(repoChoices([a, other]).map((c) => c.label)).toEqual(["/home/u/valkyrie", "/work/valkyrie"]);
-  });
-});
-
-describe("launch offer", () => {
-  const offer = (project: string, model?: string): LaunchOffer => ({ id: 1, project, item: 3, number: 3, title: "t", agent: "claude", model, why: "w", made: 0 });
-
-  it("shows the shown repository's, and what it starts on", () => {
-    expect(launchesShown([offer("/a"), offer("/b")], "/b").map((o) => o.project)).toEqual(["/b"]);
-    expect(launchesShown([offer("/a"), offer("/b")], null)).toHaveLength(2);
-    expect(launchesOn(offer("/a"))).toBe("claude");
-    expect(launchesOn(offer("/a", "opus"))).toBe("claude · opus");
   });
 });
 

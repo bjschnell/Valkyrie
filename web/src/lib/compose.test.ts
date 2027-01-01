@@ -160,12 +160,7 @@ describe("readyItems", () => {
       item({ id: 8, priority: "p0" }),
       item({ id: 9 }),
     ];
-    expect(readyItems(items, [], 7, new Set()).map((i) => i.id)).toEqual([8, 2, 9]);
-  });
-
-  it("leaves out what's already on the screen", () => {
-    const items = [item({ id: 1 }), item({ id: 2 })];
-    expect(readyItems(items, [], 7, new Set([1])).map((i) => i.id)).toEqual([2]);
+    expect(readyItems(items, [], 7).map((i) => i.id)).toEqual([8, 2, 9]);
   });
 });
 

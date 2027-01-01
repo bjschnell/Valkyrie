@@ -164,16 +164,13 @@ export function findItems(query: string, items: Item[], sessions: SessionInfo[],
 /**
  * The top `n` items ready to start: open, in a repository, nobody on them,
  * waiting on nothing, never started and with no PR, in the order to work them.
- * `skip` are items shown elsewhere on the screen already (a launch offer in
- * Needs you), so none is drawn twice (decision #77, rule 3).
  */
-export function readyItems(items: Item[], sessions: SessionInfo[], boot: number, skip: Set<number>, n = 3): Item[] {
+export function readyItems(items: Item[], sessions: SessionInfo[], boot: number, n = 3): Item[] {
   return items
     .filter(
       (i) =>
         i.status === "open" &&
         !!i.project &&
-        !skip.has(i.id) &&
         !i.pr &&
         (i.sessions?.length ?? 0) === 0 &&
         !liveSession(i, sessions, boot) &&

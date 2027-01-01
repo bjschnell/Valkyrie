@@ -4027,11 +4027,6 @@ impl App {
             rows.push(InboxRow::Filed);
         }
         far(&mut rows, Kind::Filed);
-        // Last: nothing is blocked on an offer, so it isn't counted (#687).
-        if !self.launches.is_empty() {
-            rows.push(InboxRow::Ready);
-        }
-        far(&mut rows, Kind::Ready);
         // This machine's own upkeep, under everything someone waits for (#373).
         if !self.doctor.is_empty() {
             rows.push(InboxRow::Doctor);
@@ -5415,7 +5410,7 @@ impl App {
 
     /// The one count of what waits on you: every Needs-you row, a batched row
     /// counting its items. The header, the ⌂ and the status line all show it.
-    /// Not the offers to start (#687): nothing is blocked on them.
+    /// What the supervisor offers to start is on its own page, not here (#794).
     fn need_you(&self) -> usize {
         // A step the quota holds waits for its reset, not for you (backlog #306).
         self.queue.iter().filter(|q| !step_held(q)).count()
@@ -5929,7 +5924,7 @@ impl App {
     fn resting_row(&self) -> usize {
         self.inbox_rows()
             .iter()
-            .position(|r| waits(r) && !offers(r))
+            .position(|r| waits(r) && !upkeep(r))
             .unwrap_or_else(|| self.compose_at())
     }
 
@@ -6151,8 +6146,7 @@ impl App {
                         self.start_run().await
                     }
                     Some(InboxRow::Move(i)) => self.open_move(i).await,
-                    // The proposals one at a time, a/d on each; the ready items
-                    // on the supervisor's page, where it offers them.
+                    // The proposals one at a time, a/d on each.
                     Some(InboxRow::Decide) => self.reviewing = Some(0),
                     // In the Jobs dialog, filled in: saving approves it.
                     Some(InboxRow::Job(id)) => {
@@ -6162,7 +6156,6 @@ impl App {
                             self.jobs_page = Some(page);
                         }
                     }
-                    Some(InboxRow::Ready) => self.open_supervisor().await,
                     // Answered there: its own Inbox, over `valk --remote`.
                     Some(InboxRow::Far(..)) => {
                         if let Some(name) = self.far_host().map(|h| h.name().to_owned()) {
@@ -9491,7 +9484,6 @@ impl App {
                 .key("a", "approve")
                 .key("↩", "edit")
                 .key("d", "reject"),
-            Some(InboxRow::Ready) => opens("On what's ready", "supervisor"),
             Some(InboxRow::Orchestrator) => opens("On the orchestrator", "start the orchestrator"),
             Some(InboxRow::Filed) => opens("On what agents filed", "triage"),
             Some(InboxRow::Failed(_)) => opens("On this report", "open report"),
@@ -9804,7 +9796,6 @@ impl App {
                     let r = self.reports.iter().find(|r| r.id == id);
                     r.map_or_else(Line::default, |r| failed_row(None, r, now, width, t))
                 }
-                InboxRow::Ready => ready_row(None, &self.launches, now, width, t),
                 InboxRow::Filed => filed_row(None, &self.filed(), now, width, t),
                 InboxRow::Disk => disk_row(None, &self.disk, width, t),
                 InboxRow::Doctor => doctor_row(&self.doctor, width, t),
@@ -9994,9 +9985,7 @@ impl App {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
         }
-        if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk | InboxRow::Doctor)) =
-            self.row()
-        {
+        if let Some(row @ (InboxRow::Filed | InboxRow::Disk | InboxRow::Doctor)) = self.row() {
             let (title, mut lines, key) = match row {
                 InboxRow::Disk => (
                     "disk low",
@@ -10008,15 +9997,10 @@ impl App {
                     doctor_lines(&self.doctor, t),
                     "`valk doctor` in a shell looks again · d hides this until there's more",
                 ),
-                InboxRow::Filed => (
+                _ => (
                     "filed by agents, not accepted yet",
                     filed_lines(&self.filed(), t),
                     "↩ triage in the backlog",
-                ),
-                _ => (
-                    "ready to start, offered by the supervisor",
-                    ready_lines(&self.launches, t),
-                    "↩ open the supervisor",
                 ),
             };
             lines.push(Line::default());
@@ -12153,36 +12137,6 @@ fn orchestrator_row(width: usize, t: &Theme) -> Line<'static> {
     Line::from(line)
 }
 
-/// The Ready row: `■ 2 to start`, then the backlog items the supervisor
-/// offers to start (`app#12 Fix login`).
-fn ready_row(
-    host: Option<&str>,
-    launches: &[valkyrie_proto::LaunchOffer],
-    now: u64,
-    width: usize,
-    t: &Theme,
-) -> Line<'static> {
-    let mut what: Vec<String> = launches
-        .iter()
-        .map(|l| format!("{}#{} {}", base_name(&l.project), l.number, l.title))
-        .collect();
-    let since = launches.iter().map(|l| l.made).min();
-    // All waiting for the quota: that first, a long title would push it off.
-    let held = launches.iter().all(|l| l.held.is_some());
-    if held && let Some(h) = launches.first().and_then(|l| l.held.as_ref()) {
-        what.insert(0, held_line(h));
-    }
-    let word = if held { "held" } else { "to start" };
-    record_row(
-        "■".fg(if held { t.muted } else { t.accent }),
-        &format!("{} {word}", launches.len()),
-        hosted(host, what.join(" · "), t),
-        age(since.unwrap_or_default() * 1000, now),
-        width,
-        t,
-    )
-}
-
 /// A job's failed run (backlog #527): `■ failed`, its job, how it went
 /// and its first line. The blocked color: it's a state.
 fn failed_row(
@@ -12390,27 +12344,6 @@ fn filed_lines(filed: &[&Item], t: &Theme) -> Vec<Line<'static>> {
             ])
         })
         .collect()
-}
-
-/// The ready items, a line each, for the preview.
-fn ready_lines(launches: &[valkyrie_proto::LaunchOffer], t: &Theme) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for l in launches {
-        lines.push(Line::from(vec![
-            format!("{}#{}  ", base_name(&l.project), l.number).fg(t.muted),
-            l.title.clone().fg(t.fg),
-        ]));
-        lines.extend(l.held.as_ref().map(|h| held_line(h).fg(t.muted).into()));
-    }
-    if launches.iter().any(|l| l.held.is_some()) {
-        lines.push(Line::default());
-        lines.push(
-            "What you start yourself isn't held."
-                .fg(t.secondary())
-                .into(),
-        );
-    }
-    lines
 }
 
 /// Whether the step offered on `q` waits for the plan's quota (backlog #306).
@@ -13375,9 +13308,6 @@ enum InboxRow {
     /// A job's latest failed run (backlog #527), by its report's id: it
     /// waits on you until the report is opened or the job runs again.
     Failed(u64),
-    /// Backlog items the supervisor offers to start, as one row: listed last
-    /// and never counted (#687).
-    Ready,
     /// Items agents filed, not triaged, as one row.
     Filed,
     /// An unattended run's unread report (backlog #450), by its id: listed
@@ -13404,13 +13334,9 @@ fn waits(row: &InboxRow) -> bool {
     )
 }
 
-/// Offers to start and the install's upkeep: in Needs you, but nothing is
-/// blocked on them (#687, #373).
-fn offers(row: &InboxRow) -> bool {
-    matches!(
-        row,
-        InboxRow::Ready | InboxRow::Doctor | InboxRow::Far(_, far::Row::Ready)
-    )
+/// The install's upkeep: in Needs you, but nothing is blocked on it (#373).
+fn upkeep(row: &InboxRow) -> bool {
+    matches!(row, InboxRow::Doctor)
 }
 
 /// The supervisor at a glance (`App::glance`).
@@ -15762,20 +15688,18 @@ mod tests {
                 far(far::Row::Move(0)),
                 far(far::Row::Failed(4)),
                 far(far::Row::Job(5)),
-                far(far::Row::Ready),
                 InboxRow::Compose,
                 InboxRow::Orchestrator,
                 InboxRow::Session(1),
             ]
         );
-        assert_eq!(app.need_you(), 6, "not the offer to start");
+        assert_eq!(app.need_you(), 6);
         for (row, listed, detail) in [
             (0, "box · 8.2 GB free", "8.2 GB free of 1.8 TB"),
             (2, "deploy", "claude"),
             (3, "box · login", "merge PR #7"),
             (4, "box · exit 1", "no route to imap"),
             (5, "box · backup", "restic"),
-            (6, "box · api#9 Fix login", "api#9  Fix login"),
         ] {
             app.selected = row;
             app.cursor_moved = true;
@@ -16569,79 +16493,32 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// #338: a ready item the supervisor offers to start is a row of its own, not
-    /// counted among the decisions agents proposed, so the two read apart.
+    /// #794: the supervisor doesn't know the real build order or priority, so what
+    /// it offers to start is no row in Needs you, home's or another host's. Its own
+    /// page still has it.
     #[tokio::test]
-    async fn ready_items_are_not_counted_as_decisions() {
+    async fn offers_to_start_are_not_in_needs_you() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-ready-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
-        app.on_push(ServerMsg::Proposals {
-            items: vec![proposed("/r/a", 1, "Use sqlx")],
-        })
-        .unwrap();
-        app.on_push(ServerMsg::Items {
-            items: vec![],
-            launches: vec![valkyrie_proto::LaunchOffer {
-                id: 5,
-                project: "/r/app".into(),
-                item: 2,
-                number: 2,
-                title: "Fix login".into(),
-                agent: "claude".into(),
-                model: String::new(),
-                why: "next in the backlog".into(),
-                waived: Vec::new(),
-                made: 0,
-                held: None,
-            }],
-        })
-        .unwrap();
-        assert_eq!(app.need_you(), 1, "an offer isn't counted (#687)");
+        let offer = serde_json::json!({"t": "items", "items": [], "launches": [{"id": 5,
+            "project": "/r/app", "item": 2, "number": 2, "title": "Fix login",
+            "agent": "claude", "why": "next in the backlog", "made": 1}]});
+        app.on_push(serde_json::from_value(offer).unwrap()).unwrap();
+        assert_eq!(app.need_you(), 0);
         assert_eq!(
             app.inbox_rows(),
-            [
-                InboxRow::Decide,
-                InboxRow::Ready,
-                InboxRow::Compose,
-                InboxRow::Orchestrator
-            ]
+            [InboxRow::Compose, InboxRow::Orchestrator]
         );
-        let home = home_screen(&app, 100);
-        let line = |want: &str| {
-            home.iter()
-                .find(|l| l.contains(want))
-                .unwrap_or_else(|| panic!("lacks {want:?}: {home:#?}"))
-                .clone()
-        };
-        let decide = line("1 decision");
-        assert!(
-            decide.contains("Use sqlx") && !decide.contains("Fix login"),
-            "{decide}"
-        );
-        let ready = line("1 to start");
-        assert!(
-            ready.contains("Fix login") && !ready.contains("sqlx"),
-            "{ready}"
-        );
-        // Held for the quota (backlog #306): it says so first.
-        app.launches[0].held = Some(valkyrie_proto::QuotaHeld {
-            why: "week at 100%".into(),
-            resets_at: None,
-        });
-        let home = home_screen(&app, 100);
-        let held = home.iter().find(|l| l.contains("1 held"));
-        assert!(
-            held.is_some_and(|l| l.contains("held: week at 100%")),
-            "{home:#?}"
-        );
+        let home = home_screen(&app, 140);
+        assert!(!home.iter().any(|l| l.contains("1 to start")), "{home:#?}");
+        assert_eq!(app.waiting().len(), 1, "on the supervisor's page");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// #687: what waits on you is first on Home, New session and the orchestrator
-    /// right under it; offers to start keep a row there, last and uncounted, and
-    /// the cursor doesn't open on them.
+    /// right under it; offers to start aren't on it (#794).
     #[tokio::test]
-    async fn needs_you_is_first_and_offers_dont_count() {
+    async fn needs_you_is_first_without_offers() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-first-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         let order = |app: &App, width: u16, names: &[&str]| {
@@ -16661,7 +16538,7 @@ mod tests {
         order(&app, 140, &["all clear", "New session", "Start the orch"]);
         assert_eq!(app.row(), Some(InboxRow::Compose));
 
-        // Offers alone, with nothing running: drawn, and nothing needs you.
+        // Offers alone, with nothing running: nothing needs you.
         let offer = serde_json::json!({"t": "items", "items": [], "launches": [{"id": 1,
             "project": "/r/api", "item": 9, "number": 9, "title": "Fix login",
             "agent": "claude", "why": "next", "made": 1}]});
@@ -16673,12 +16550,7 @@ mod tests {
             order(
                 &app,
                 140,
-                &[
-                    "nothing needs you",
-                    "1 to start",
-                    "New session",
-                    "Start the",
-                ],
+                &["nothing needs you", "New session", "Start the"],
             );
         }
 
@@ -16688,24 +16560,14 @@ mod tests {
         order(
             &app,
             140,
-            &[
-                "Needs you 1",
-                "1 to start",
-                "New session",
-                "Start the",
-                "Sessions 1",
-            ],
+            &["Needs you 1", "New session", "Start the", "Sessions 1"],
         );
 
         // The composer in the list, under what waits: `/` still goes to it.
         app.on_input(b"/".to_vec()).await;
         app.on_input(b"hi there".to_vec()).await;
         assert_eq!(app.row(), Some(InboxRow::Compose));
-        order(
-            &app,
-            80,
-            &["Needs you 1", "1 to start", "› hi there", "Start the"],
-        );
+        order(&app, 80, &["Needs you 1", "› hi there", "Start the"]);
         // Rows coming in above, an ask or a filed item, leave the typing where it was.
         let filed = serde_json::json!({"t": "items", "launches": [], "items": [{"id": 1,
             "number": 1, "title": "Flaky test", "status": "proposed", "by": "claude",
@@ -18353,25 +18215,11 @@ mod tests {
             replies: Vec::new(),
         })
         .unwrap();
-        app.launches = vec![valkyrie_proto::LaunchOffer {
-            id: 5,
-            project: "/r/app".into(),
-            item: 2,
-            number: 2,
-            title: "Fix login".into(),
-            agent: "claude".into(),
-            model: String::new(),
-            why: String::new(),
-            waived: Vec::new(),
-            made: 0,
-            held: None,
-        }];
         assert_eq!(app.need_you(), 1);
         let rows = app.inbox_rows();
-        let waits = [InboxRow::Move(1), InboxRow::Ready, InboxRow::Move(0)];
-        assert_eq!(&rows[..3], &waits);
+        assert_eq!(&rows[..2], &[InboxRow::Move(1), InboxRow::Move(0)]);
         app.cursor_moved = true;
-        app.selected = 2;
+        app.selected = 1;
         assert!(footer(&app).contains("answer"), "{}", footer(&app));
         std::fs::remove_dir_all(&dir).unwrap();
     }

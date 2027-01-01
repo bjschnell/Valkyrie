@@ -15,8 +15,8 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use tokio::sync::mpsc::UnboundedReceiver;
 use valkyrie_proto::{
-    Decision, HostNews, HostSaid, Item, ItemStatus, JobProposal, JobView, LaunchOffer, LowDisk,
-    LowMemory, Move, PROTOCOL, QueueItem, RunReport, ServerMsg, SessionId,
+    Decision, HostNews, HostSaid, Item, ItemStatus, JobProposal, JobView, LowDisk, LowMemory, Move,
+    PROTOCOL, QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How a host's link stands.
@@ -60,7 +60,6 @@ pub(crate) struct Needs {
     pub failed: Vec<RunReport>,
     pub decisions: Vec<Decision>,
     pub jobs: Vec<JobProposal>,
-    pub launches: Vec<LaunchOffer>,
     /// Items agents filed that nobody has kept or dropped, oldest first.
     pub filed: Vec<Item>,
 }
@@ -77,7 +76,6 @@ pub(crate) enum Row {
     Decide,
     Job(u64),
     Filed,
-    Ready,
 }
 
 /// The kinds of rows but sessions and moves, which are one list with home's
@@ -90,7 +88,6 @@ pub(crate) enum Kind {
     Decide,
     Job,
     Filed,
-    Ready,
 }
 
 /// The items agents filed that wait on you, oldest first. A piece proposed with a
@@ -107,8 +104,7 @@ pub(crate) fn filed(items: &[Item]) -> Vec<&Item> {
 }
 
 impl Needs {
-    /// How many wait: a batched row counts its items, the disks are one, and the
-    /// offers to start none (#687).
+    /// How many wait: a batched row counts its items, and the disks are one.
     pub(crate) fn count(&self) -> usize {
         usize::from(!self.disk.is_empty())
             + usize::from(self.memory.is_some())
@@ -129,7 +125,6 @@ impl Needs {
             Kind::Failed => self.failed.iter().map(|r| Row::Failed(r.id)).collect(),
             Kind::Decide => one(Row::Decide, self.decisions.is_empty()),
             Kind::Job => self.jobs.iter().map(|p| Row::Job(p.id)).collect(),
-            Kind::Ready => one(Row::Ready, self.launches.is_empty()),
             Kind::Filed => one(Row::Filed, self.filed.is_empty()),
         }
     }
@@ -142,9 +137,8 @@ impl Needs {
                 self.moves = moves;
             }
             ServerMsg::Proposals { items } => self.decisions = items,
-            ServerMsg::Items { items, launches } => {
+            ServerMsg::Items { items, .. } => {
                 self.filed = filed(&items).into_iter().cloned().collect();
-                self.launches = launches;
             }
             ServerMsg::Reports { mut items } => {
                 items.retain(crate::report_waits);
@@ -180,7 +174,6 @@ impl Needs {
             Row::Decide => Some(crate::decide_row(on, &self.decisions, now, width, t)),
             Row::Job(id) => (self.jobs.iter().find(|p| p.id == id))
                 .map(|p| crate::job_row(on, p, now, width, t)),
-            Row::Ready => Some(crate::ready_row(on, &self.launches, now, width, t)),
             Row::Filed => {
                 let filed: Vec<&Item> = self.filed.iter().collect();
                 Some(crate::filed_row(on, &filed, now, width, t))
@@ -221,10 +214,6 @@ impl Needs {
                 Some(p) => (job_proposals::title(p), job_proposals::lines(p, t)),
                 None => Default::default(),
             },
-            Row::Ready => (
-                "ready to start, offered by the supervisor".into(),
-                crate::ready_lines(&self.launches, t),
-            ),
             Row::Filed => {
                 let filed: Vec<&Item> = self.filed.iter().collect();
                 (

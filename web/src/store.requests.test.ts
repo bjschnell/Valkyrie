@@ -32,7 +32,6 @@ const saved = { t: "doc_saved", doc, conflict: true };
 const job = { name: "backup" } as never;
 const decision = { project: "/app", id: 4, updated: 9 } as never;
 const lesson = { project: "/app", label: { conversation: "c", call: "x" } } as never;
-const offer = { id: 5, project: "/app", item: 1 } as never;
 const toasts = (gives: unknown) => ({ gives, toast: true });
 
 const ROWS: Record<string, Row> = {
@@ -99,7 +98,6 @@ const ROWS: Record<string, Row> = {
   answerJob: { call: (s, h) => s.answerJob(6, false, undefined, h), sends: { t: "jobs", action: { do: "answer", id: 6, approve: false, job: null } }, reply: {}, gives: null, refused: { gives: "no" }, anyReply: true },
   jobRuns: { call: (s, h) => s.jobRuns("backup", h), sends: { t: "jobs", action: { do: "history", name: "backup" } }, reply: { t: "job_runs", runs: [1] }, gives: [1], anyReply: true },
   freeDisk: { call: (s, h) => s.freeDisk(h), sends: { t: "free_disk" }, reply: { t: "text", text: "freed 3 GB" }, says: "freed 3 GB", refused: toasts(undefined), anyReply: true },
-  answerLaunch: { call: (s, h) => s.answerLaunch(offer, false, h), sends: { t: "answer_launch", project: "/app", id: 5, launch: false }, reply: { t: "text", text: "left" }, gives: null, says: "left", refused: toasts(null), anyReply: true },
   takeStep: { call: (s, h) => s.takeStep(1, 3, "leave", h), sends: { t: "take_step", session: 1, seq: 3, action: "leave" }, reply: { t: "step_taken", said: "left it" }, gives: true, says: "left it", refused: toasts(false), quietWhenGone: true, anyReply: true },
   itemFacts: { call: (s, h) => s.itemFacts(1, h), sends: { t: "item_facts", id: 1 }, reply: { t: "item_facts", facts: { ahead: 1 } }, gives: { ahead: 1 }, anyReply: true },
   itemSteps: { call: (s, h) => s.itemSteps(1, h), sends: { t: "item_steps", id: 1 }, reply: { t: "item_steps", steps: [1], answers: [], moved: [1] }, gives: { steps: [1], answers: [], moved: [1] } },
@@ -185,12 +183,6 @@ describe("starting from this machine's places", () => {
     expect(spec()).toMatchObject({ cwd: "/app", worktree: "" });
     await w.store.startTask(["claude", "x"], null, "x");
     expect(spec()).toMatchObject({ cwd: "/home/me", worktree: null });
-  });
-
-  it("starts an offered item, and gives its session", async () => {
-    w.home.answers.answer_launch = info;
-    expect(await w.store.answerLaunch(offer, true)).toBe(12);
-    expect(w.home.got("term_colors").map((m) => m.session)).toEqual([12]);
   });
 
   it("runs your shell in the repository itself", async () => {

@@ -389,36 +389,15 @@ describe("a record", () => {
     expect(page.home.got("review")).toMatchObject([{ id: 5, action: { a: "accept" } }]);
   });
 
-  it("starts or leaves an item that's ready", async () => {
-    const offer = { id: 3, project: "/r/api", item: 30, number: 12, title: "Login", agent: "codex", why: "nothing blocks it", made: NOON / 1000 };
-    await open({ ready: (p) => (p.home.answers.answer_launch = { t: "text", text: "Left #12" }) });
-    await page.push(page.home, { t: "items", items: [], launches: [offer] });
-    // Drawn, but nothing is blocked on it (#687).
-    expect(count("Needs you")).toBe("0");
-    alert("Nothing needs you");
-    await press(row("1 ready to start"));
-    alert("#12 Login");
-    await page.click("Leave");
-    expect(page.toast()).toBe("Left #12");
-    await page.click("Start");
-    expect(page.home.got("answer_launch").map((m) => [m.id, m.launch])).toEqual([[3, false], [3, true]]);
-  });
-
-  it("shows what the quota holds, not counted, and starts it anyway (#306)", async () => {
+  it("shows what the quota holds, not counted, and takes it anyway (#306)", async () => {
     const held = { why: "the week's quota is at 100%", resets_at: NOON / 1000 + 3600 };
-    const offer = { id: 3, project: "/r/api", item: 30, number: 12, title: "Login", agent: "claude", why: "next", made: NOON / 1000, held };
     const step = { action: "ci-fix", why: "The tests failed", alt: "rerun", held };
     await open({ queue: [waits(1, "blocked", { flag: flag({ step }) })], ready: (p) => (p.home.answers.take_step = { t: "step_taken", said: "Sent to its agent" }) });
-    await page.push(page.home, { t: "items", items: [], launches: [offer] });
     expect(count("Needs you")).toBe("0");
     expect(screen.getByText(/^Held: the week's quota is at 100%, resets /)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rerun failed jobs" })).toBeTruthy();
     await page.click("Ask its agent to fix CI anyway");
     expect(page.home.got("take_step")).toMatchObject([{ action: "ci-fix" }]);
-    expect(row("1 held").textContent).toContain("held: the week's quota is at 100%, resets ");
-    await press(row("1 held"));
-    await page.click("Start anyway");
-    expect(page.home.got("answer_launch")).toMatchObject([{ id: 3, launch: true }]);
   });
 
   it("that's several opens to their list, each with its card (#687)", async () => {

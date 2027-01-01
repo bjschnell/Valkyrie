@@ -97,7 +97,7 @@ In home's web app, these merge every connected machine's, each tagged with it:
 
 - Home's sessions. Opening one drives it on its own machine: chat,
   terminal, Review changes, uploads, Watch.
-- Needs you: questions and permission prompts, decisions, launch offers, filed
+- Needs you: questions and permission prompts, decisions, filed
   items, moves, proposed jobs, low disk. Your answer goes back to the machine
   it came from.
 - Reports, unread on Home and all of them under History → Reports.

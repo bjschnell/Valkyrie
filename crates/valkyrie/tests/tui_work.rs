@@ -197,11 +197,11 @@ fn the_supervisors_offers_are_left_and_taken() {
     t.press("a", &["to accept 1", "ready 1"]);
     t.press("a", &["#1 ready: R starts it, X leaves it"]);
     t.press("X", &["left #1: it's offered again once it changes"]);
-    // Nothing is blocked on an offer: it's listed, and the cursor rests under it.
-    t.press("gi", &["Home · all clear", "1 to start app#2"]);
-    t.press("k", &["offered by the supervisor"]);
+    // An offer isn't on Home (#794): the supervisor's page has it, off the composer.
+    t.press("gi", &["Home · all clear", "nothing needs you"]);
+    t.press("j", &["Start the orchestrator"]);
     t.press(
-        "\r",
+        "s",
         &[
             "Supervisor",
             "ready #2 The footer is gone",

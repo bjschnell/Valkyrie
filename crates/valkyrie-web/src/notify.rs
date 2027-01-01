@@ -50,8 +50,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use valkyrie_proto::client::{Client, DaemonInfo};
 use valkyrie_proto::disk::bytes;
 use valkyrie_proto::{
-    AgentState, AskKind, ChatReply, ClientBuild, Decision, Item, ItemStatus, JobProposal,
-    LaunchOffer, LowDisk, NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
+    AgentState, AskKind, ChatReply, ClientBuild, Decision, Item, ItemStatus, JobProposal, LowDisk,
+    NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How long without a keypress before you count as away: long enough to read a
@@ -171,15 +171,9 @@ pub struct Watch {
     decisions_started: bool,
     /// Flags pushed and not seen yet, with when they push again: once each.
     reminders: HashMap<SessionId, (QueueItem, u64)>,
-    /// Launch offers seen, by id: each is news once.
-    launches_known: std::collections::HashSet<u64>,
-    /// New ones not pushed yet, and when each arrived.
-    launches_new: Vec<(LaunchOffer, u64)>,
-    launches_started: bool,
-    /// What's on the phone now: each session's pushed transition, the ready items
-    /// pushed, and whether decisions were. Once dealt with, its tag is closed.
+    /// What's on the phone now: each session's pushed transition, and
+    /// whether decisions were pushed. Once dealt with, its tag is closed.
     shown: HashMap<SessionId, u64>,
-    launches_shown: std::collections::HashSet<u32>,
     decisions_shown: bool,
     /// Tags to close with the next push.
     closing: Vec<String>,
@@ -232,10 +226,9 @@ impl Watch {
                 self.moves(valkyrie_proto::Move::count(moves));
             }
             ServerMsg::Proposals { items } => self.proposals(items, visible, now_ms),
-            ServerMsg::Items { items, launches } => {
-                self.records(items);
-                self.launches(launches, visible, now_ms);
-            }
+            // What the supervisor offers to start is no news: it doesn't know
+            // the real build order or priority (#794).
+            ServerMsg::Items { items, .. } => self.records(items),
             ServerMsg::Reports { items } => return self.reports(items),
             ServerMsg::Jobs { proposals, .. } => return self.job_proposals(proposals, visible),
             ServerMsg::Disk { low } => {
@@ -546,42 +539,8 @@ impl Watch {
         self.decisions_started = true;
     }
 
-    /// The ready items the supervisor offers to start: a new one is
-    /// news once, after the same grace, so one you start or leave at once, or that
-    /// the next look replaces, stays quiet.
-    fn launches(&mut self, offers: &[LaunchOffer], visible: bool, now_ms: u64) {
-        // One the quota holds isn't news until that resets (backlog #306).
-        let ids: std::collections::HashSet<u64> = offers
-            .iter()
-            .filter(|o| o.held.is_none())
-            .map(|o| o.id)
-            .collect();
-        self.launches_new.retain(|(o, _)| ids.contains(&o.id));
-        let closing = &mut self.closing;
-        self.launches_shown.retain(|item| {
-            let still = offers.iter().any(|o| o.item == *item);
-            if !still {
-                closing.push(format!("launch-{item}"));
-            }
-            still
-        });
-        for o in offers {
-            if o.held.is_some()
-                || self.launches_known.contains(&o.id)
-                || !self.launches_started
-                || visible
-            {
-                continue;
-            }
-            self.launches_new.push((o.clone(), now_ms));
-        }
-        self.launches_known = ids;
-        self.launches_started = true;
-    }
-
     /// The backlog's share of what waits on you, as the app counts it (#251): each
-    /// item agents filed that nobody kept or dropped. Not the ready items offered
-    /// to start: nothing is blocked on them (#687).
+    /// item agents filed that nobody kept or dropped.
     fn records(&mut self, items: &[Item]) {
         self.records_len = items
             .iter()
@@ -605,7 +564,6 @@ impl Watch {
         !self.pending.is_empty()
             || !self.decisions_new.is_empty()
             || !self.reminders.is_empty()
-            || !self.launches_new.is_empty()
             || !self.replies_new.is_empty()
     }
 
@@ -615,7 +573,6 @@ impl Watch {
             // On screen in the app's inbox: seen.
             self.pending.clear();
             self.decisions_new.clear();
-            self.launches_new.clear();
             self.replies_new.clear();
             return Vec::new();
         }
@@ -671,25 +628,6 @@ impl Watch {
                 clear: Vec::new(),
                 // By its history key: the chat may have ended by the tap.
                 url: Some(format!("/#/chat/p/{}", r.key)),
-            });
-        }
-        let (ripe, young): (Vec<_>, Vec<_>) = std::mem::take(&mut self.launches_new)
-            .into_iter()
-            .partition(|(_, at)| now_ms.saturating_sub(*at) >= GRACE_MS);
-        self.launches_new = young;
-        for (o, _) in ripe {
-            self.launches_shown.insert(o.item);
-            notes.push(Note {
-                title: format!("Ready to start: #{} {}", o.number, o.title),
-                body: o.why.clone(),
-                session: None,
-                seq: 0,
-                tag: format!("launch-{}", o.item),
-                badge: self.badge(),
-                urgency: Urgency::Normal,
-                from_screen: false,
-                clear: Vec::new(),
-                url: None,
             });
         }
         if !self.decisions_new.is_empty() && now_ms.saturating_sub(self.decisions_since) >= GRACE_MS
@@ -1452,35 +1390,22 @@ mod tests {
         assert_eq!(w.notice("x", None, 1).badge, 1);
     }
 
+    /// Backlog #794: the supervisor doesn't know the real build order, so what it
+    /// offers to start is no push, as it's no row in Needs you.
     #[test]
-    fn a_ready_item_pushes_once_after_the_grace_unless_answered() {
-        let offer = |id: u64, item: u32| LaunchOffer {
-            id,
-            project: "/r".into(),
-            item,
-            number: item,
-            title: format!("item {item}"),
-            agent: "claude".into(),
-            model: String::new(),
-            why: "next in the backlog; 1 of 3 agent sessions running".into(),
-            waived: Vec::new(),
-            made: 0,
-            held: None,
+    fn an_offer_to_start_never_pushes() {
+        let items = |launches: &str| -> ServerMsg {
+            serde_json::from_str(&format!(
+                r#"{{"t":"items","items":[],"launches":{launches}}}"#
+            ))
+            .unwrap()
         };
         let mut w = Watch::default();
-        // Waiting when the server started: not news.
-        w.launches(&[offer(1, 4)], false, 0);
-        w.launches(&[offer(1, 4), offer(2, 5)], false, AWAY);
-        assert!(w.due(AWAY + 1_000, 0, false).is_empty(), "within the grace");
-        let notes = w.due(AWAY + GRACE_MS, 0, false);
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].title, "Ready to start: #5 item 5");
-        assert!(notes[0].body.contains("1 of 3"));
-        assert!(w.due(AWAY + 2 * GRACE_MS, 0, false).is_empty(), "once");
-        // Started or left before the push: nothing to say.
-        w.launches(&[offer(3, 6)], false, AWAY);
-        w.launches(&[], false, AWAY + 1);
+        w.take(&items("[]"), false, 0);
+        let offer = r#"[{"id":1,"project":"/r/api","item":9,"number":9,"title":"t","agent":"claude","why":"next","made":1}]"#;
+        w.take(&items(offer), false, AWAY);
         assert!(!w.has_pending());
+        assert!(w.due(AWAY + GRACE_MS, 0, false).is_empty());
     }
 
     /// Backlog #306: what the week's quota holds is no push and no badge until it
@@ -1493,19 +1418,6 @@ mod tests {
                 why: "the week's quota is at 100%".into(),
                 resets_at: Some(9),
             })
-        };
-        let offer = |held: bool| LaunchOffer {
-            id: 2,
-            project: "/r".into(),
-            item: 5,
-            number: 5,
-            title: "item 5".into(),
-            agent: "claude".into(),
-            model: String::new(),
-            why: "next".into(),
-            waived: Vec::new(),
-            made: 0,
-            held: why(held),
         };
         let flagged = |held: bool| {
             let mut i = item(1, AgentState::Blocked, 7, false);
@@ -1526,25 +1438,14 @@ mod tests {
         };
         let mut w = Watch::default();
         w.queue(&[], false, 0);
-        w.launches(&[], false, 0);
         w.queue(&[flagged(true)], false, AWAY);
-        w.launches(&[offer(true)], false, AWAY);
         assert!(!w.has_pending());
         assert_eq!(w.badge(), 0);
         w.queue(&[flagged(false)], false, AWAY);
-        w.launches(&[offer(false)], false, AWAY);
         assert_eq!(w.badge(), 1);
         let notes = w.due(AWAY + GRACE_MS, 0, false);
-        let mut titles: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
-        titles.sort_unstable();
-        assert_eq!(
-            titles,
-            [
-                "Ready to start: #5 item 5",
-                "proj1 · PR #98 conflicts with main"
-            ]
-        );
-        w.launches(&[offer(false)], false, AWAY + GRACE_MS + 1);
+        let titles: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["proj1 · PR #98 conflicts with main"]);
         assert!(w.due(AWAY + 2 * GRACE_MS, 0, false).is_empty(), "once");
     }
 
@@ -1736,31 +1637,13 @@ mod tests {
     }
 
     #[test]
-    fn a_handled_ready_item_or_reviewed_decisions_are_closed_too() {
-        let offer = |id: u64| LaunchOffer {
-            id,
-            project: "/r".into(),
-            item: id as u32,
-            number: id as u32,
-            title: "Tab rename".into(),
-            agent: "claude".into(),
-            model: String::new(),
-            why: "ready".into(),
-            waived: Vec::new(),
-            made: 0,
-            held: None,
-        };
+    fn reviewed_decisions_are_closed_too() {
         let mut w = Watch::default();
-        w.launches(&[], false, 0);
         w.proposals(&[], false, 0);
-        w.launches(&[offer(4)], false, AWAY);
         w.proposals(&[decision(1, "Use pnpm")], false, AWAY);
-        assert_eq!(w.due(AWAY + GRACE_MS, 0, false).len(), 2);
-        w.launches(&[], false, AWAY + GRACE_MS + 1);
+        assert_eq!(w.due(AWAY + GRACE_MS, 0, false).len(), 1);
         w.proposals(&[], false, AWAY + GRACE_MS + 1);
-        let mut clear = w.notice("x", None, 1).clear;
-        clear.sort();
-        assert_eq!(clear, vec!["decisions".to_owned(), "launch-4".to_owned()]);
+        assert_eq!(w.notice("x", None, 1).clear, ["decisions"]);
     }
 
     #[test]

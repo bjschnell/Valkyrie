@@ -141,7 +141,7 @@ describe("reports", () => {
     const failed = waitingReports(home, far);
     expect(failed.map(({ r, host }) => `${r.id}@${host}`)).toEqual(["9@box", "3@"]);
     expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@"]);
-    const list = attention({ queue: [], proposals: [], launches: [], items: [], failed });
+    const list = attention({ queue: [], proposals: [], items: [], failed });
     expect(list.map((a) => a.key)).toEqual(["x3", "x9@box"]);
     expect(recordLine(list[0] as RecordAttn)).toEqual({ word: "Failed", name: "mail", where: "", ask: "exited 3 · disk full" });
     expect(recordLine(list[1] as RecordAttn).where).toBe("on box");
