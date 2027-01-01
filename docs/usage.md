@@ -342,8 +342,8 @@ was, and a rewrite becomes a new doc.
 
 Docs from inside a repository go in `repos/<name>/`, the rest at the top. Each
 one says which agent, session, commit and backlog item it came from. Agents can
-edit any doc, yours too, but only from the version on disk: if you saved in
-between, their edit is refused and they fold your change in first. Every version
+edit any doc, yours too, except a plan you approved, and only from the version on
+disk: if you saved in between, their edit is refused and they fold your change in first. Every version
 an edit replaces is kept.
 
 The web app's **Docs** page (the page icon on the home screen) lists them, with a
