@@ -321,6 +321,8 @@ state=OPEN
 [ -e "$at/merged" ] && state=MERGED
 case "$2" in
   user) echo me;;
+  # Nothing found: each is asked about on its own.
+  graphql) echo '{"data":{"viewer":{"login":"me"},"search":{"nodes":[]}}}';;
   view)
     case "$*" in
       *title*) echo "Fix the login page";;

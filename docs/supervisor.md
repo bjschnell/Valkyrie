@@ -7,7 +7,8 @@ and backlog items that are ready to start
 
 ## Red and conflicting pull requests
 
-The daemon checks each session's pull request every five minutes. When one goes
+The daemon reads your open pull requests every 25 seconds while checks run on one
+of them, and every five minutes otherwise ([more](#what-it-reads)). When one goes
 red or conflicts with its base after its agent stopped, the session comes back
 to the top of the queue as *blocked*, with the reason ("PR #142 conflicts with
 main") and one step offered:
@@ -24,6 +25,10 @@ main") and one step offered:
   with `ci: gh` set they're rerun without asking, up to three times a push, and
   then `ci-fix` is offered to you rather than spending one of its tries.
 
+A red check shows at once, but its step waits until the pull request's other
+checks are done, or five minutes at most, so a fix sees every failure. After a
+rerun, the old result isn't acted on again while the new one is on its way.
+
 Take the same step on the same kind of
 flag in two sessions, with no decline of it since, and a policy such as
 `template: merge-base` / `on: conflicting` is proposed. Once you accept it, that
@@ -36,6 +41,23 @@ an open PR you opened is flagged the same way (someone else's PR, checked out
 to review, never is). `valk decisions health` compares how often you leave
 those flags, and override the steps on them, with flags on backlog items, so
 you can tell whether it reaches too far.
+
+## What it reads
+
+One GitHub search finds every open pull request you opened, in each repository
+with an open backlog item or a live agent session, whether or not an item or a
+session is on it. Other people's and bots' aren't listed. For each one you see:
+
+- its review: draft, waiting for review (and from whom), changes requested,
+  approved, or no review needed;
+- its checks: how many are done of how many, and since when. Commit statuses
+  count. GitHub lists a job that waits for another only once that one is done, so
+  the total can grow.
+
+They're also read at once when Flow or the list of pull requests opens or comes
+back into focus, and within 25 seconds of a push from this machine. A push from
+elsewhere, with no checks running, can take five minutes to show. In tmux, the TUI
+only knows it's back in focus with `set -g focus-events on`.
 
 ## Which PR to merge first
 
@@ -318,9 +340,8 @@ requests it watches and opens its session.
   start aren't shown.
 - **Pull requests:** each open pull request of yours the poll read on its last
   pass, each repository's in the order to merge them (numbered when there are
-  two or more), with why, whom each collides with, and when it reads them next. One
-  that merges, closes, or stops being read (its item shipped, its session
-  ended) drops off.
+  two or more), with why, where its review and checks are, whom each collides
+  with, and when it reads them next. One that merges or closes drops off.
 - **What it did:** the last 90 days, newest first: each step you answered, each
   one a policy took without asking (named by the policy, so you can see what it
   does on its own).

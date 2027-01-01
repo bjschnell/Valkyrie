@@ -15,10 +15,11 @@ use crate::Registry;
 use crate::backlog::pr_summary;
 use crate::lock::Locked;
 use crate::merge_order::{self, Open};
-use crate::work::Pr;
+use crate::mine::Mine;
+use crate::work::{Checks, Pr};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use valkyrie_proto::{PieceReview, PrState, Reply, WatchedPr};
 
 /// A prediction that a merge left a PR conflicting holds this long, unless
@@ -26,6 +27,16 @@ use valkyrie_proto::{PieceReview, PrState, Reply, WatchedPr};
 const FORESEE_SECS: u64 = 3600;
 /// Pairs of heads `git merge-tree` reads per pass, at most.
 const CLASHES_PER_PASS: usize = 40;
+/// A commit read with no checks at all may just have been pushed: GitHub takes some
+/// seconds to list them. It isn't green until this long after it was first read.
+const NO_CHECKS_SECS: u64 = 60;
+/// How long a failed check waits for the others before a step is worked out: GitHub
+/// reruns nothing of a run still going, and a fix should see every failure.
+const EARLY_SECS: u64 = 300;
+/// A read this recent is as good as a new one to a view that just opened.
+const FRESH: Duration = Duration::from_secs(5);
+/// How long a view waits for a fresh read before it's given the last one.
+const FRESH_WAIT: Duration = Duration::from_secs(20);
 
 /// One PR as last read.
 #[derive(Debug, Clone)]
@@ -66,8 +77,21 @@ pub(crate) struct Watching {
     merged: HashMap<(PathBuf, String), String>,
     /// A merge doomed a PR: the poll reads them all again at once.
     rerun: bool,
-    /// The last pass that ended.
+    /// The last pass that ended, and when.
     ended: u64,
+    ended_at: Option<Instant>,
+    /// The user's open pull requests, as the pass searched for them (backlog #800).
+    pub(crate) mine: Mine,
+    /// When each was first read at the head it has, and first red there, by URL;
+    /// seconds since the epoch.
+    heads: HashMap<String, Head>,
+}
+
+#[derive(Debug, Default)]
+struct Head {
+    at: String,
+    since: u64,
+    red_since: Option<u64>,
 }
 
 fn pair(a: &str, b: &str) -> (String, String) {
@@ -89,9 +113,11 @@ impl Watching {
         let pass = self.pass;
         self.prs.retain(|_, e| e.seen == pass);
         self.doomed.retain(|url, _| self.prs.contains_key(url));
+        self.heads.retain(|url, _| self.prs.contains_key(url));
         self.polled_at = Some(now);
         self.every = every;
         self.ended = pass;
+        self.ended_at = Some(Instant::now());
         self.plan();
     }
 
@@ -99,6 +125,40 @@ impl Watching {
     /// passes the first as it was, every PR has been read since.
     pub(crate) fn passes(&self) -> (u64, u64) {
         (self.pass, self.ended)
+    }
+
+    /// Whether checks run on one of the user's pull requests this pass read, or may
+    /// be about to.
+    pub(crate) fn running(&self, now: u64) -> bool {
+        self.prs
+            .iter()
+            .filter(|(_, e)| e.seen == self.pass && !e.pr.theirs)
+            .any(|(url, e)| {
+                // Unread this time: as it was.
+                let was = e.pr.checks.is_some_and(|c| c.done < c.total);
+                (e.pr.state == PrState::Unknown && was)
+                    || self.mine.checks(url).is_some_and(|c| c.running)
+                    || self.unlisted(url, now)
+            })
+    }
+
+    /// Whether `url` has no checks yet, on a commit read for the first time lately.
+    fn unlisted(&self, url: &str, now: u64) -> bool {
+        self.mine.checks(url).is_some_and(|c| c.said.total == 0)
+            && self
+                .heads
+                .get(url)
+                .is_some_and(|h| now.saturating_sub(h.since) < NO_CHECKS_SECS)
+    }
+
+    /// Whether `url` went red only lately and its other checks still run.
+    pub(crate) fn early(&self, url: &str, now: u64) -> bool {
+        self.mine.checks(url).is_some_and(|c| c.running)
+            && self
+                .heads
+                .get(url)
+                .and_then(|h| h.red_since)
+                .is_some_and(|at| now.saturating_sub(at) < EARLY_SECS)
     }
 
     /// Whether this pass read `url`, or tried to.
@@ -140,7 +200,8 @@ impl Watching {
                 self.merged.insert((project.clone(), branch.clone()), head);
             }
         }
-        let Some((state, detail)) = read(url, pr) else {
+        let checks = self.mine.checks(url);
+        let Some((state, detail)) = read(url, pr, checks) else {
             self.prs.remove(url);
             self.doomed.remove(url);
             return;
@@ -160,6 +221,9 @@ impl Watching {
             order: None,
             merge_note: None,
             review: None,
+            checks: checks.map(|c| c.said),
+            approval: self.mine.get(url).map(|f| f.approval.clone()),
+            theirs: matches!(pr, Pr::Open { author, .. } if self.mine.theirs(url, author)),
         };
         let entry = match (state, self.prs.remove(url)) {
             // Unread now: what it was last read as still says the most.
@@ -262,7 +326,23 @@ impl Watching {
     /// What `gh` read of `url`, with a merge's prediction laid over it: an open PR
     /// a merge left conflicting reads as conflicting until GitHub settles its
     /// mergeability, its head moves (the base merged in), or an hour passes.
-    pub(crate) fn foresee(&mut self, url: &str, pr: Pr, now: u64) -> Pr {
+    /// One on a new commit with no checks listed yet isn't settled either.
+    pub(crate) fn foresee(&mut self, url: &str, mut pr: Pr, now: u64) -> Pr {
+        if let Pr::Open { head, failed, .. } = &pr {
+            let h = self.heads.entry(url.to_owned()).or_default();
+            if h.at != *head || h.since == 0 {
+                *h = Head {
+                    at: head.clone(),
+                    since: now,
+                    red_since: None,
+                };
+            }
+            h.red_since = (!failed.is_empty()).then(|| h.red_since.unwrap_or(now));
+        }
+        let unlisted = self.unlisted(url, now);
+        if let Pr::Open { settled, .. } = &mut pr {
+            *settled &= !unlisted;
+        }
         let Some(doom) = self.doomed.get(url) else {
             return pr;
         };
@@ -425,7 +505,7 @@ impl Watching {
 }
 
 /// A PR's number, from its URL.
-fn number(url: &str) -> Option<u32> {
+pub(crate) fn number(url: &str) -> Option<u32> {
     url.rsplit_once("/pull/")?
         .1
         .split(['/', '#', '?'])
@@ -436,7 +516,7 @@ fn number(url: &str) -> Option<u32> {
 
 /// What a read says of an open PR, in a word and a line; `None` for one that's
 /// merged, closed or gone.
-fn read(url: &str, pr: &Pr) -> Option<(PrState, String)> {
+fn read(url: &str, pr: &Pr, checks: Option<Checks>) -> Option<(PrState, String)> {
     match pr {
         Pr::Open {
             failed,
@@ -446,7 +526,13 @@ fn read(url: &str, pr: &Pr) -> Option<(PrState, String)> {
         } => Some(match pr_summary(url, failed, conflicts.as_deref()) {
             Some(summary) if conflicts.is_some() => (PrState::Conflicting, summary),
             Some(summary) => (PrState::Red, summary),
+            None if *settled && checks.is_some_and(|c| c.said.total == 0) => {
+                (PrState::Green, "merges cleanly, no checks".into())
+            }
             None if *settled => (PrState::Green, "checks passed, merges cleanly".into()),
+            None if checks.is_some_and(|c| !c.running) => {
+                (PrState::Pending, "GitHub hasn't settled it yet".into())
+            }
             None => (PrState::Pending, "checks still running".into()),
         }),
         Pr::Unknown => Some((PrState::Unknown, "couldn't read it".into())),
@@ -482,6 +568,28 @@ impl Registry {
     pub(crate) fn supervisor_watch(&self) -> anyhow::Result<Reply> {
         let on = self.supervisor.locked().on();
         Ok(self.watching.locked().reply(on))
+    }
+
+    /// `supervisor_watch`, once a pass has read them since; within seconds of one, as
+    /// it is. Past `FRESH_WAIT`, as last read.
+    pub(crate) async fn supervisor_watch_fresh(&self) -> anyhow::Result<Reply> {
+        let (begun, ended) = {
+            let w = self.watching.locked();
+            if w.ended_at.is_some_and(|at| at.elapsed() < FRESH) {
+                drop(w);
+                return self.supervisor_watch();
+            }
+            w.passes()
+        };
+        // One under way will do.
+        if begun == ended {
+            self.poll_now.notify_one();
+        }
+        let started = Instant::now();
+        while self.watching.locked().passes().1 <= ended && started.elapsed() < FRESH_WAIT {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.supervisor_watch()
     }
 }
 
@@ -825,22 +933,22 @@ mod tests {
     #[test]
     fn a_read_names_the_state_and_why() {
         assert_eq!(
-            read(URL, &open(&["lint"], None, true)),
+            read(URL, &open(&["lint"], None, true), None),
             Some((PrState::Red, "CI red on PR #7: lint".into()))
         );
         assert_eq!(
-            read(URL, &open(&[], Some("main"), true)).map(|r| r.0),
+            read(URL, &open(&[], Some("main"), true), None).map(|r| r.0),
             Some(PrState::Conflicting)
         );
         assert_eq!(
-            read(URL, &open(&[], None, false)).map(|r| r.0),
+            read(URL, &open(&[], None, false), None).map(|r| r.0),
             Some(PrState::Pending)
         );
         assert_eq!(
-            read(URL, &open(&[], None, true)).map(|r| r.0),
+            read(URL, &open(&[], None, true), None).map(|r| r.0),
             Some(PrState::Green)
         );
-        assert_eq!(read(URL, &Pr::Closed { url: URL.into() }), None);
+        assert_eq!(read(URL, &Pr::Closed { url: URL.into() }, None), None);
     }
 
     #[test]

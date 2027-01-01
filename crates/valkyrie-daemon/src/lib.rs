@@ -34,6 +34,7 @@ mod lock;
 mod memory;
 mod merge_order;
 mod merged;
+mod mine;
 mod mockups;
 mod move_chat;
 mod orchestrate;
@@ -1605,6 +1606,10 @@ async fn watch_stale(registry: Arc<Registry>) {
 
 /// How often backlog items' pull requests are read for a merge.
 const PRS_EVERY: Duration = Duration::from_secs(300);
+/// How often they're read while checks run on one of the user's, from the start of
+/// one read to the next: inside 30 s, with room for a slow one (backlog #800). Also
+/// how often local git is looked at for a push, which brings new checks.
+const PRS_QUICK: Duration = Duration::from_secs(25);
 
 /// Notes agents that changed the same files (`overlap`), then ships items whose
 /// PRs merged. Only items with a PR are asked about, so with none open this costs
@@ -1652,41 +1657,62 @@ async fn watch_closes(registry: Arc<Registry>) {
 }
 
 async fn watch_prs(registry: Arc<Registry>) {
-    let lookup: work::PrLookup = Arc::new(|dir, url| work::gh_pr(dir, url, work::GH_TIMEOUT));
-    // In a debug build, `$VALK_PRS_EVERY_MS` for trying the watchers out.
-    let every = std::env::var("VALK_PRS_EVERY_MS")
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .and_then(|ms| ms.parse().ok())
-        .map_or(PRS_EVERY, Duration::from_millis);
-    let mut interval = tokio::time::interval(every);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // In a debug build, `$VALK_PRS_EVERY_MS` for trying the watchers out, and
+    // `$VALK_PRS_QUICK_MS` for the pace while checks run.
+    let ms = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|_| cfg!(debug_assertions))
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis)
+    };
+    let set = ms("VALK_PRS_EVERY_MS");
+    let every = set.unwrap_or(PRS_EVERY);
+    let quick = ms("VALK_PRS_QUICK_MS").unwrap_or(set.unwrap_or(PRS_QUICK));
+    let lookup = registry.pr_lookup(every);
     let mut me: Option<String> = None;
     loop {
-        // On time, or at once after the user merged one from a review run.
-        tokio::select! {
-            _ = interval.tick() => {}
-            () = registry.poll_now.notified() => {}
-        }
+        let started = tokio::time::Instant::now();
+        // From before the read, so a push during it counts.
+        let signs = registry.pr_signs().await;
+        let mut next = every;
         // A merge that leaves another PR conflicting reads them all again at once,
         // so its agent hears now rather than a pass later (backlog #215).
         for _ in 0..2 {
-            read_prs(&registry, &lookup, &mut me, every).await;
+            next = read_prs(&registry, &lookup, &mut me, (quick, every)).await;
             if !registry.watching.locked().take_rerun() {
                 break;
+            }
+        }
+        // On time, or at once: the user merged one from a review run, a view of them
+        // opened, or a branch was pushed from here.
+        let due = started + next;
+        loop {
+            let look = tokio::time::Instant::now() + quick;
+            tokio::select! {
+                () = tokio::time::sleep_until(due) => break,
+                () = registry.poll_now.notified() => break,
+                () = tokio::time::sleep_until(look), if look < due => {
+                    if registry.pr_signs().await != signs {
+                        break;
+                    }
+                }
             }
         }
     }
 }
 
-/// One pass of `watch_prs` over the pull requests, then the merge order.
+/// One pass of `watch_prs` over the pull requests, then the merge order. Returns how
+/// long after its start the next is due: the first of `pace` while checks run, else
+/// the second.
 async fn read_prs(
     registry: &Arc<Registry>,
     lookup: &work::PrLookup,
     me: &mut Option<String>,
-    every: Duration,
-) {
+    pace: (Duration, Duration),
+) -> Duration {
     registry.watching.locked().begin();
+    registry.search_mine(pace.1).await;
     registry.ship_merged_prs(lookup.clone()).await;
     registry.land().await;
     if me.is_none() {
@@ -1698,13 +1724,23 @@ async fn read_prs(
     if let Some(me) = me.as_deref() {
         registry.watch_branches(lookup.clone(), me).await;
     }
+    registry.read_mine(lookup.clone()).await;
     registry.read_blocked_prs(lookup.clone()).await;
     let now = session::now_ms() / 1000;
-    registry.watching.locked().end(now, every);
+    let next = {
+        let mut watching = registry.watching.locked();
+        let next = match watching.running(now) {
+            true => pace.0.min(pace.1),
+            false => pace.1,
+        };
+        watching.end(now, next);
+        next
+    };
     registry.plan_merges().await;
     // What the pass read, set against each session's wrap-up (backlog #355).
     let again = registry.clone();
     let _ = tokio::task::spawn_blocking(move || again.reclassify_all()).await;
+    next
 }
 
 async fn tick(registry: Arc<Registry>) {
@@ -2558,7 +2594,15 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::Digest { req, since_ms, by } => (req, registry.digest(since_ms, by).await),
             ClientMsg::SupervisorLog { req } => (req, registry.supervisor_log()),
-            ClientMsg::SupervisorWatch { req } => (req, registry.supervisor_watch()),
+            ClientMsg::SupervisorWatch { req, fresh: false } => (req, registry.supervisor_watch()),
+            // Answered when it's read, without holding up the connection.
+            ClientMsg::SupervisorWatch { req, fresh: true } => {
+                let (out, registry) = (out.clone(), registry.clone());
+                tokio::spawn(async move {
+                    reply(&out, req, registry.supervisor_watch_fresh().await).await;
+                });
+                continue;
+            }
             ClientMsg::Memory { req } => {
                 let low = registry.low_memory.borrow().as_deref().cloned();
                 (req, Ok(Reply::Memory { low }))

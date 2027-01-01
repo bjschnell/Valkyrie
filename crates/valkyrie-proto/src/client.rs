@@ -1265,9 +1265,10 @@ impl Client {
 
     /// The pull requests the supervisor watches, when it last read them and reads
     /// them next, and whether it's on.
-    pub async fn supervisor_watch(&self) -> Result<crate::supervisor::Watch> {
+    /// `fresh`: once it has read them from GitHub again, which can take seconds.
+    pub async fn supervisor_watch(&self, fresh: bool) -> Result<crate::supervisor::Watch> {
         match self
-            .request(|req| ClientMsg::SupervisorWatch { req })
+            .request(|req| ClientMsg::SupervisorWatch { req, fresh })
             .await?
         {
             Reply::SupervisorWatch {

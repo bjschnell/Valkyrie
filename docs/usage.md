@@ -167,7 +167,7 @@ only when it says nothing else ("lgtm", "go", "sounds good, thanks"): "great,
 but split step 3", "ok, one change first" or a question leaves the plan
 waiting on you. A session with no item, branch or
 plan only shows when it asked you something. Pull requests are read every five
-minutes, whether `valk supervise` is on or off. Off, they're only read, never
+minutes, or every 25 seconds while their checks run, whether `valk supervise` is on or off. Off, they're only read, never
 flagged.
 
 Open a session that waits on you, and its catch-up is at the top, in the web app

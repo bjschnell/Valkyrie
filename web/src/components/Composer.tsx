@@ -596,7 +596,7 @@ export function SupervisorLine() {
   return (
     <div className="supervisor-line">
       <span className={`supervisor-dot ${on ? "on" : ""}`} aria-hidden="true" />
-      {supervisorLine(watch?.prs.length ?? null, on, last, now, age)} ·{" "}
+      {supervisorLine(watch?.prs.filter((p) => !p.theirs).length ?? null, on, last, now, age)} ·{" "}
       <a href={HASH.history}>History</a>
     </div>
   );

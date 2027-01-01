@@ -147,7 +147,11 @@ impl Registry {
     /// Asks the PR poll for a pass now and waits, up to `wait`, for one that began
     /// after this to end. Whether one did.
     async fn reread_prs(&self, wait: Duration) -> bool {
-        let (begun, _) = self.watching.locked().passes();
+        let (begun, _) = {
+            let mut w = self.watching.locked();
+            w.mine.forget_views();
+            w.passes()
+        };
         self.poll_now.notify_one();
         let started = tokio::time::Instant::now();
         while started.elapsed() < wait {

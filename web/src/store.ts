@@ -1808,11 +1808,13 @@ export async function followMain(on?: boolean, host: string = HOME): Promise<Fol
 }
 
 /** The pull requests the supervisor watches, as its poll last read them, and
- * when it reads them next (backlog #181). Throws with the daemon's reason. */
+ * when it reads them next (backlog #181); `fresh`, once it has read them from GitHub
+ * again (#800). Throws with the daemon's reason. */
 export async function supervisorWatch(
   host: string = HOME,
+  fresh = false,
 ): Promise<{ prs: WatchedPr[]; polled_at?: number; next_at?: number; on: boolean }> {
-  const reply = await need(host).request({ t: "supervisor_watch" });
+  const reply = await need(host).request(fresh ? { t: "supervisor_watch", fresh } : { t: "supervisor_watch" });
   if (reply.t !== "supervisor_watch") throw new Error("unexpected reply");
   return { prs: reply.prs, polled_at: reply.polled_at ?? undefined, next_at: reply.next_at ?? undefined, on: reply.on };
 }

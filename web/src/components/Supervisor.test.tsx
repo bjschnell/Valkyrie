@@ -31,13 +31,21 @@ describe("the supervisor", () => {
     expect(page.text()).toMatch(/3 PRs · read 1m ago · next in \dm/);
   });
 
-  it("reads them again each minute, and when you answer it", async () => {
+  it("reads them again every 15 seconds, and when you answer it", async () => {
     await open();
     const before = asked();
-    await page.pass(60_000);
+    await page.pass(15_000);
     expect(asked()).toBe(before + 1);
     await page.push(page.home, { t: "items", items: [], launches: [{ project: "/r/api", id: 1, number: 1, title: "x" }] });
     expect(asked()).toBe(before + 2);
+  });
+
+  it("says where each one's review and checks are, and leaves out other people's", async () => {
+    const checks = { done: 5, total: 8, started_at: NOON / 1000 - 180 };
+    await open(watch([pr(1, { checks, approval: { state: "waiting", from: ["ann"] } }), pr(2, { theirs: true })]));
+    expect(screen.getAllByRole("listitem").map((e) => e.textContent)).toEqual([expect.stringMatching(/waiting for review from ann · 5 of 8 checks done, started 3m ago/)]);
+    expect(page.text()).toContain("1 PR · read");
+    expect(page.home.got("supervisor_watch").some((m) => "fresh" in m && m.fresh)).toBe(true);
   });
 
   it("says when there's none, and when it's off", async () => {

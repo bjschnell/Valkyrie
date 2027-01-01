@@ -1109,7 +1109,7 @@ async fn pull_requests(w: &World, repo: &Path) {
         "no session of PR #5 is running",
     );
     let s = conflicting(w, repo).await;
-    let watch = c.supervisor_watch().await.unwrap();
+    let watch = c.supervisor_watch(false).await.unwrap();
     assert_eq!(watch.prs.len(), 1);
 
     let review = c.review_pr(PR.into()).await.unwrap();

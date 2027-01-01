@@ -1087,6 +1087,7 @@ impl Registry {
                 ..
             } = &pr
                 && let Some(summary) = pr_summary(&url, failed, conflicts.as_deref())
+                && !self.too_early(&url, &pr)
             {
                 for (session, seq) in self.flag_pr(&item, pr_url, &summary) {
                     self.offer_step(

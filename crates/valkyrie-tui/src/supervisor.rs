@@ -115,6 +115,7 @@ impl Page {
     }
 
     pub(crate) fn watched(&mut self, got: Result<Watch, String>) {
+        let got = got.map(Watch::own);
         self.watch = Some(got);
     }
 
@@ -316,7 +317,8 @@ fn watch_lines(
     let ago = |at: u64| crate::age(at * 1000, now * 1000);
     let mut lines = Vec::new();
     let (head, note) = match watch {
-        Some(Ok(w)) if !w.on => (" Pull requests ", "· off: nothing is read".to_owned()),
+        // They're read all the same, for the lists of them (backlog #800).
+        Some(Ok(w)) if !w.on => (" Pull requests ", "· off: it takes no steps".to_owned()),
         Some(Ok(w)) => (
             " Pull requests ",
             match (w.polled_at, w.next_at) {
@@ -372,10 +374,11 @@ fn watch_lines(
                     fit(&pr.detail, room).fg(t.fg),
                     format!("  {whose}").fg(t.muted),
                 ]));
-                if let Some(note) = &pr.merge_note {
+                let progress = pr.progress(|at| crate::age(at * 1000, now * 1000));
+                for more in progress.iter().chain(&pr.merge_note) {
                     lines.push(Line::from(vec![
                         " ".repeat(19).into(),
-                        fit(note, inner.saturating_sub(21)).fg(t.muted),
+                        fit(more, inner.saturating_sub(21)).fg(t.muted),
                     ]));
                 }
             }

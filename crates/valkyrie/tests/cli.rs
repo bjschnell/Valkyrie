@@ -1468,6 +1468,11 @@ fn a_flag_raised_before_an_upgrade_is_lowered_after_it() {
 
 const PR_URL: &str = "https://github.com/o/r/pull/7";
 
+/// GitHub's answer to the search for the user's open pull requests.
+fn searched(found: &[serde_json::Value]) -> String {
+    serde_json::json!({"data": {"viewer": {"login": "me"}, "search": {"nodes": found}}}).to_string()
+}
+
 /// A daemon polling pull request #7 of a repository through a stand-in `gh`.
 struct PrWorld {
     d: Daemon,
@@ -1476,15 +1481,24 @@ struct PrWorld {
 
 impl PrWorld {
     fn start(name: &str) -> PrWorld {
+        Self::paced(name, "100", "100")
+    }
+
+    /// Reads every `every` ms, and every `quick` while checks run.
+    fn paced(name: &str, every: &str, quick: &str) -> PrWorld {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp(name);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // The user is `me`, and the pull request is what `pr` says.
         let gh = format!(
-            "#!/bin/sh\ncase \"$1\" in\n  api) echo me ;;\n  pr) cat '{}' ;;\n  *) exit 1 ;;\nesac\n",
+            "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$1\" in\n  api) case \"$2\" in graphql) cat '{}' ;; *) echo me ;; esac ;;\n  pr) cat '{}' ;;\n  *) exit 1 ;;\nesac\n",
+            dir.join("calls").display(),
+            dir.join("search").display(),
             dir.join("pr").display()
         );
+        // The search finds nothing unless a test says so.
+        std::fs::write(dir.join("search"), searched(&[])).unwrap();
         std::fs::write(bin.join("gh"), gh).unwrap();
         std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let repo = dir.join("repo");
@@ -1507,7 +1521,8 @@ impl PrWorld {
         let child = valk(&socket, &dir)
             .arg("daemon")
             .env("PATH", format!("{}:{path}", bin.display()))
-            .env("VALK_PRS_EVERY_MS", "100")
+            .env("VALK_PRS_EVERY_MS", every)
+            .env("VALK_PRS_QUICK_MS", quick)
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
@@ -1530,6 +1545,32 @@ impl PrWorld {
         let new = self.d.dir.join("pr.new");
         std::fs::write(&new, pr.to_string()).unwrap();
         std::fs::rename(new, self.d.dir.join("pr")).unwrap();
+    }
+
+    /// What the search finds from now on.
+    fn finds(&self, found: &[serde_json::Value]) {
+        let new = self.d.dir.join("search.new");
+        std::fs::write(&new, searched(found)).unwrap();
+        std::fs::rename(new, self.d.dir.join("search")).unwrap();
+    }
+
+    /// How often GitHub was searched.
+    fn searches(&self) -> usize {
+        let calls = std::fs::read_to_string(self.d.dir.join("calls")).unwrap_or_default();
+        let searches = calls.lines().filter(|l| l.starts_with("api graphql"));
+        searches
+            .inspect(|l| assert!(l.contains("is:pr is:open author:@me"), "{l}"))
+            .count()
+    }
+
+    /// The pull requests watched, `fresh` from GitHub or as last read.
+    fn watched(&self, fresh: bool) -> Vec<valkyrie_proto::WatchedPr> {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (client, _events) = valkyrie_proto::client::Client::connect(&self.d.socket)
+                .await
+                .unwrap();
+            client.supervisor_watch(fresh).await.unwrap().prs
+        })
     }
 
     /// Starts a session on the pull request's branch.
@@ -1577,6 +1618,104 @@ impl PrWorld {
                 .expect("no step offered")
         })
     }
+}
+
+/// Backlog #800: the user's open pull requests are listed with no item or session on
+/// them, from one search; a colleague's that an item names is read, and marked as
+/// theirs. They're read often only while checks run, and at once for a view that
+/// opens or after a push.
+#[test]
+fn my_open_prs_are_listed_and_read_as_often_as_they_change() {
+    let w = PrWorld::paced("my-prs", "600000", "300");
+    let d = &w.d;
+    let remote = ["remote", "add", "origin", "git@github.com:O/R.git"];
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&w.repo).output();
+        assert!(out.unwrap().status.success(), "git {args:?}");
+    };
+    git(&remote);
+    // A colleague's, on an item: that's what makes the repository known, too.
+    w.reads(
+        serde_json::json!({"author": {"login": "ann"}, "mergeable": "MERGEABLE",
+        "statusCheckRollup": []}),
+    );
+    // Straight into the store: an agent running this could only propose it.
+    let backlog = valkyrie_context::backlog::Backlog::new(d.dir.join("valkyrie/backlog"));
+    let new = valkyrie_proto::NewItem {
+        title: "Review Ann's".into(),
+        cwd: Some(w.repo.clone()),
+        ..Default::default()
+    };
+    let item = backlog.add(&new, "human", 1).unwrap();
+    backlog
+        .taken(item.id, 1, 1, &[], None, Some(PR_URL), None, 1)
+        .unwrap();
+
+    let mine = |n: u32, repo: &str, checks: serde_json::Value| {
+        serde_json::json!({"url": format!("https://github.com/{repo}/pull/{n}"), "state": "OPEN",
+            "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED", "isDraft": false,
+            "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "ann"}}]},
+            "headRefName": format!("b{n}"), "headRefOid": "h1", "baseRefName": "main",
+            "repository": {"nameWithOwner": repo}, "author": {"login": "me"},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": checks}}}}]}})
+    };
+    let check = |status: &str| {
+        serde_json::json!({"name": "test", "status": status, "startedAt": "2027-01-01T00:00:00Z",
+            "conclusion": if status == "COMPLETED" { "SUCCESS" } else { "" }})
+    };
+    let done = || check("COMPLETED");
+    w.finds(&[
+        mine(8, "o/r", serde_json::json!([done(), check("IN_PROGRESS")])),
+        mine(9, "else/where", serde_json::json!([done()])),
+    ]);
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // The item names a pull request: read without anyone asking.
+    until("the item's went unread", &|| w.watched(false).len() > 1);
+    let listed = w.watched(false);
+    let shown: Vec<(&str, bool)> = listed.iter().map(|p| (&*p.url, p.theirs)).collect();
+    assert!(
+        shown.len() == 2
+            && shown.contains(&("https://github.com/o/r/pull/8", false))
+            && shown.contains(&(PR_URL, true)),
+        "{shown:?}"
+    );
+    let own = listed.iter().find(|p| !p.theirs).unwrap();
+    assert_eq!(
+        own.progress(|at| format!("<{at}>")).unwrap(),
+        "waiting for review from ann \u{b7} 1 of 2 checks done, started <1798761600> ago"
+    );
+
+    // A check runs: read over and over, and one search each time.
+    let before = w.searches();
+    until("not read again", &|| w.searches() >= before + 3);
+
+    // All done: not read again until something happens.
+    w.finds(&[mine(8, "o/r", serde_json::json!([done(), done()]))]);
+    until("still running", &|| {
+        w.watched(false)
+            .iter()
+            .any(|p| !p.theirs && p.state == valkyrie_proto::PrState::Green)
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let quiet = w.searches();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(w.searches(), quiet, "read with nothing running");
+    // A view opens seconds after: that read will do.
+    w.watched(true);
+    assert_eq!(w.searches(), quiet);
+    // A push from here.
+    git(&["update-ref", "refs/remotes/origin/b8", "HEAD"]);
+    until("a push went unseen", &|| w.searches() > quiet);
+    std::thread::sleep(Duration::from_millis(5200));
+    let quiet = w.searches();
+    w.watched(true);
+    assert_eq!(w.searches(), quiet + 1, "a view that opens reads at once");
 }
 
 /// Backlog #692, #693: sessions blocked over a red pull request, one by the PR

@@ -42,7 +42,7 @@ impl Page {
     }
 
     pub(crate) fn loaded(&mut self, got: Result<Watch, String>) {
-        self.watch = Some(got);
+        self.watch = Some(got.map(Watch::own));
         self.cursor = self.cursor.min(self.prs().len().saturating_sub(1));
     }
 
@@ -170,11 +170,6 @@ impl Page {
                     .fg(t.blocked)
                     .into(),
             ),
-            Some(Ok(w)) if !w.on => lines.push(
-                " The supervisor's poll is off: nothing is read."
-                    .fg(t.muted)
-                    .into(),
-            ),
             Some(Ok(w)) if w.prs.is_empty() => {
                 lines.push(" No open pull request of yours.".fg(t.muted).into())
             }
@@ -202,6 +197,7 @@ impl Page {
                     n.to_string().fg(t.dim()),
                 ]));
             }
+            let progress = pr.progress(ago);
             let mut line = Self::line(pr, numbers, width, t);
             if i == self.cursor {
                 at = lines.len();
@@ -214,8 +210,17 @@ impl Page {
             }
             clickable.push((lines.len(), i as isize - self.cursor as isize));
             lines.push(line);
+            if let Some(said) = progress {
+                clickable.push((lines.len(), i as isize - self.cursor as isize));
+                let room = width.saturating_sub(3);
+                lines.push(
+                    format!("{:<3}{}", "", crate::fit(&said, room))
+                        .fg(t.muted)
+                        .into(),
+                );
+            }
         }
-        let skip = (at + 1).saturating_sub(list_area.height as usize);
+        let skip = (at + 2).saturating_sub(list_area.height as usize);
         if !self.search.typing {
             self.hits.record(list_area, skip, &clickable);
         }
@@ -233,6 +238,9 @@ impl Page {
                     format!(" · {}", pr.detail).fg(t.secondary()),
                 ]),
             ];
+            if let Some(said) = pr.progress(ago) {
+                detail.push(Line::from(said.fg(t.secondary())));
+            }
             let mut on = vec![repo_of(&pr.project)];
             on.extend(pr.branch.clone());
             if let Some(item) = pr.item {
@@ -326,6 +334,8 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "url": url, "project": project, "item": 7, "branch": "feat/x", "state": state,
                 "detail": format!("{state} detail"), "read_at": 1_000, "order": order,
+                "checks": {"done": 5, "total": 8, "started_at": 1_820},
+                "approval": {"state": "waiting", "from": ["ann"]},
             }))
             .unwrap()
         };
@@ -334,6 +344,10 @@ mod tests {
                 pr("https://g/o/r/pull/41", "/r/api", "red", Some(2)),
                 pr("https://g/o/r/pull/9", "/r/web", "green", None),
                 pr("https://g/o/r/pull/40", "/r/api", "green", Some(1)),
+                WatchedPr {
+                    theirs: true,
+                    ..pr("https://g/o/r/pull/50", "/r/api", "green", Some(3))
+                },
             ],
             polled_at: Some(1_000),
             next_at: None,
@@ -379,6 +393,7 @@ mod tests {
             "red detail",
             "#3",
             "merge it second",
+            "waiting for review from ann · 5 of 8 checks done, started 3m ago",
         ] {
             assert!(screen.contains(want), "lacks {want:?}");
         }
