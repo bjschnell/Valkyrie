@@ -439,7 +439,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
 
       {moving && info && <MoveChatDialog chat={info} onClose={() => setMoving(false)} />}
 
-      <SessionWork session={id} host={host} />
+      <SessionWork key={self} session={id} host={host} />
 
       {hasChat && (
         <div className="modes" role="tablist">

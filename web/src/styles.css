@@ -2268,6 +2268,74 @@ html.with-tabs .offline-banner {
   color: var(--muted);
 }
 
+/* The catch-up (#761): what a session that waits on you was about, in the item line's
+   place. The row that asks has the state's color, and nothing else does. */
+.catch-up .work-head {
+  align-items: center;
+}
+.catch-up .work-title {
+  font: var(--type-row);
+}
+.catch-stage {
+  flex: none;
+}
+.catch-stage span {
+  width: 9px;
+}
+.catch-rows {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-1) 0;
+  font-size: var(--text-sm);
+}
+.catch-row {
+  display: flex;
+  gap: var(--space-3);
+}
+.catch-row dt {
+  flex: 0 0 5em;
+  color: var(--muted);
+}
+.catch-row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  /* A long wrap-up leaves the conversation its room. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: var(--soft);
+}
+.catch-row .catch-asks {
+  color: var(--state);
+  font-weight: var(--weight-semibold);
+}
+.catch-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-1) 0 var(--space-2);
+}
+.catch-next .ghost {
+  margin-left: calc(-1 * var(--space-3));
+}
+.catch-then {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+@media (pointer: coarse) {
+  .catch-next button {
+    min-height: 44px;
+  }
+}
+
 /* Close-out (#362): what closing the session leaves, and its one-tap answers.
    Tinted like an item's answer: the view's own primary is its composer. */
 .closeout {

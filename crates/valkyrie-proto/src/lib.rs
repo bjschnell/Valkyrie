@@ -8,6 +8,7 @@ pub mod agent;
 pub mod ask;
 pub mod backlog;
 pub mod bug_steps;
+pub mod catchup;
 pub mod chat;
 pub mod check_proof;
 pub mod client;

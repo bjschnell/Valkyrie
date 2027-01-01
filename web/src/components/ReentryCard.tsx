@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { bootOn, findSession, itemsOn, useApp } from "../store";
 import { HOME } from "../lib/fleet";
 import { sessionWork, workTally } from "../lib/backlog";
+import { waits } from "../lib/catchUp";
 import { reentry, turnEndedUnseen, turnStillEnded } from "../lib/wrap";
 
 /** Keys that only change another key: holding one isn't typing. */
@@ -39,7 +40,8 @@ export function ReentryCard({ id, host = HOME }: { id: number; host?: string }) 
       window.removeEventListener("input", typed, true);
     };
   }, [shown]);
-  if (!shown || !info || !turnStillEnded(info)) return null;
+  // One that waits on you has its catch-up over it instead (#761).
+  if (!shown || !info || !turnStillEnded(info) || waits(info)) return null;
   const work = sessionWork(items, boot, id);
   const hasWork = !!work.item || work.rows.length > 0;
   const lines = reentry(

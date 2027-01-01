@@ -1,6 +1,7 @@
 // Alt+N (#760): one run through every session that waits on you, in Needs you's
 // order, each once, ending on a page that says so. Who it goes to mirrors the TUI's
 // `needing.rs`; both are tested on `needing.json`.
+import { createContext } from "react";
 import type { SessionInfo } from "../proto";
 import { needsCount, type Attn } from "./attention";
 import { HOME } from "./fleet";
@@ -52,6 +53,13 @@ export function step(run: Run | null, here: number | null, waiting: number[]): S
   if (next !== undefined) return { to: "session", run: { at: next, shown: [...shown, next] } };
   return on ? { to: "end", shown } : { to: "nowhere", here: here !== null && waiting.includes(here) };
 }
+
+/** Alt+N for a button to press (#761): who it would go to, or whether the run is over. */
+export interface UpNext {
+  to: number | "end" | null;
+  go: () => void;
+}
+export const UpNextContext = createContext<UpNext>({ to: null, go: () => {} });
 
 /** The agents at work, in tab order. */
 export const atWork = <S extends Listed & Pick<SessionInfo, "kind">>(sessions: S[]): S[] =>

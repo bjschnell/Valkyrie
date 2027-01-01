@@ -9,6 +9,7 @@ mod avatar;
 mod backlog;
 mod batch;
 mod blocks;
+mod catchup;
 mod chats;
 mod check_proof;
 mod clip;
@@ -546,6 +547,8 @@ struct App {
     hover_tab: Option<(usize, Instant)>,
     /// The attached tab's other panes, when it is split; `view` is the focused one.
     others: Vec<Attached>,
+    /// The catch-up over each pane that has one (backlog #761).
+    catch_ups: std::collections::HashMap<SessionId, catchup::Phase>,
     /// The attached tab's split layout (`None`: one pane).
     layout: Option<Pane>,
     /// The focused pane fills the screen, the others hidden but running
@@ -756,6 +759,7 @@ impl App {
             alt_works: false,
             paste_forced: false,
             hover_tab: None,
+            catch_ups: Default::default(),
             others: Vec::new(),
             layout: None,
             zoomed: false,
@@ -1064,6 +1068,7 @@ impl App {
                         }
                     }
                 }
+                self.follow_catch_ups();
                 self.sync_panes().await;
             }
             Err(e) => self.status = format!("list failed: {e:#}"),
@@ -1679,6 +1684,7 @@ impl App {
         match find_direct(rest, &self.settings.keys) {
             Some((i, action, len)) => {
                 if i > 0 {
+                    self.catch_up_typed(id, &rest[..i]);
                     let _ = self.client.input(id, rest[..i].to_vec());
                 }
                 let after = &rest[i + len..];
@@ -1696,6 +1702,7 @@ impl App {
                     Some(paste) => paste,
                     None => rest.to_vec(),
                 };
+                self.catch_up_typed(id, &keys);
                 let _ = self.client.input(id, keys);
             }
         }
@@ -8576,6 +8583,10 @@ impl App {
             }
             self.launches = launches;
             self.restore(anchor);
+            // What's behind an item, or the item itself, may be a row more or less.
+            if self.view.is_some() {
+                self.resize_panes();
+            }
             return Ok(true);
         }
         if let ServerMsg::Quota { quota, plans } = msg {

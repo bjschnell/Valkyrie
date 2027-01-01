@@ -170,19 +170,39 @@ plan only shows when it asked you something. Pull requests are read every five
 minutes, whether `valk supervise` is on or off. Off, they're only read, never
 flagged.
 
-Open a session whose turn ended since you last looked, and three lines sit over
-the top of its screen until you type, so you don't have to scroll back to
+Open a session that waits on you, and its catch-up is at the top, in the web app
+and in the TUI, so you don't have to remember what it was about:
+
+```
+#24       Choose which alerts I get                                ▪▫▫▫
+so far    Drew the page for desktop and phone
+asks you  approve the mockups
+frees up  2 pieces: #25 Email settings, #26 Quiet hours
+```
+
+"So far" is what the agent last said it got done. "Asks you" is the question or
+permission it stopped on, or what it has in Needs you; one that failed or was
+cut off says `stopped` and why. "Frees up" is what waits behind its item in the
+backlog. What isn't known is left out: there's no guessed summary here. Once
+you've replied and the agent is at work again it says `answered` and who is
+next, until you leave or the agent stops again; the web app has a button for
+that, and Skip before you answer. In the TUI it's `Alt-n` for both. There the
+catch-up has rows of its own, so the agent's screen is a little shorter while
+it's up. In a short pane it's only the item and what's asked.
+
+Open one whose turn ended since you last looked with nothing for you, and three
+lines sit over the top of its screen until you type, so you don't have to scroll back to
 remember what it was doing:
 
 ```
 Goal   #360 Re-entry card
-Got to in-pr · phase 1 done
-Needs  you: merge PR #381 · #348 · 2 left
+Got to building · phase 1 done
+Needs  #348 · 2 left
 ```
 
 The goal is its backlog item, or the first prompt you typed. "Got to" is the
 checked stage, what the wrap-up says it got done, and any ⚠ marks; with no
-wrap-up it's the session's last summary line. "Needs" is what's on you, what
+wrap-up it's the session's last summary line. "Needs" is what
 the wrap-up says is left, and how much of its chain is left. In the TUI the
 lines move to the bottom of the pane when the program's cursor is in the top
 rows.
