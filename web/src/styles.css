@@ -4333,9 +4333,9 @@ html.with-tabs .offline-banner {
   pointer-events: none;
 }
 
-/* Lift the page over the rain. Not the top bar: it stays sticky and above the
-   content, or its menus end up under the cards. */
-[data-fx] .page:has(> .rain) > :not(.rain, .topbar) {
+/* Lift the page over the rain. At no specificity, so what places itself keeps its
+   place: the top bar and the tabs stick, the phone's composer is docked (#812). */
+:where([data-fx]) :where(.page:has(> .rain)) > :where(*) {
   position: relative;
   z-index: 1;
 }
