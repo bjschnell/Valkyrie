@@ -49,7 +49,7 @@ static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
 static SERVER: Mutex<Option<(i32, u64)>> = Mutex::new(None);
 
 /// Held by a test that names the server, since they share `SERVER`.
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) static ONE_SERVER: Mutex<()> = Mutex::new(());
 
 /// The keeper names the server it just started or adopted, or None once it's
