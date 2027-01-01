@@ -3425,7 +3425,8 @@ stale: string | null, body: string, };
  */
 export type Work = { stage?: Stage | null, side?: WorkSide | null, 
 /**
- * What only the user can do now: the wrap-up's, or the facts' without one.
+ * What only the user can do now: the wrap-up's and a plan it left out that
+ * waits on approval, or the facts' without one.
  */
 you?: Array<string>, 
 /**

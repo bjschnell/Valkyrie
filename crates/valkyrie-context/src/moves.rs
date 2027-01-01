@@ -144,7 +144,7 @@ fn find_item<'a>(named: &Named, here: Option<&Path>, items: &'a [Item]) -> Optio
 }
 
 /// The doc a `you` names: "approve plan (doc 15)".
-fn doc_in(text: &str) -> Option<u32> {
+pub(crate) fn doc_in(text: &str) -> Option<u32> {
     let lower = text.to_lowercase();
     let at = lower.find("doc")?;
     let digits: String = lower[at + 3..]

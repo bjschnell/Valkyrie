@@ -143,7 +143,8 @@ pub struct Work {
     pub stage: Option<Stage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<WorkSide>,
-    /// What only the user can do now: the wrap-up's, or the facts' without one.
+    /// What only the user can do now: the wrap-up's and a plan it left out that
+    /// waits on approval, or the facts' without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub you: Vec<String>,
     /// Where the facts contradict the wrap-up: "⚠ no PR found".

@@ -799,6 +799,17 @@ mod tests {
         draft("# Plan\n\n- [ ] one\n- [ ] two, smaller\n");
         assert_eq!(line(), asks(1), "revised as a draft");
 
+        // Backlog #796: wrapped up without naming the plan, it still asks.
+        session.set_wrap(Some(valkyrie_proto::Wrap {
+            done: "Revised the plan".into(),
+            ..Default::default()
+        }));
+        registry.reclassify(&session);
+        let work = session.info().work.unwrap();
+        assert_eq!(work.line, "you: approve plan (doc 1) · Revised the plan");
+        assert_eq!(work.you, ["approve plan (doc 1)"]);
+        session.set_wrap(None);
+
         // With `valk doc edit`.
         reply();
         assert_eq!(line(), None);
