@@ -553,27 +553,36 @@ mod tests {
         let accept = ItemChange::Status {
             status: ItemStatus::Open,
         };
-        w.1.change_item(own.id, accept, None).await.unwrap();
+        w.1.change_item(own.id, accept.clone(), None).await.unwrap();
         as_caller(Some("claude"), Some(&s));
         w.1.take_item(own.id, None, None, None, false, None)
             .await
             .unwrap();
-        let row = |you: &str| {
+        let rows = |you: &str| {
             s.set_wrap(Some(valkyrie_proto::Wrap {
                 done: "x".into(),
                 you: vec![you.into()],
                 ..Default::default()
             }));
             w.1.reclassify(&s);
-            let moves = w.1.compute_moves();
+            w.1.compute_moves()
+        };
+        let row = |you: &str| {
+            let moves = rows(you);
             assert_eq!(moves.len(), 1, "{moves:?}");
             (moves[0].door.clone(), moves[0].what.clone())
         };
         let opens = |i: &Item| (valkyrie_proto::Door::Item { id: i.id }, i.title.clone());
         assert_eq!(row("accept #2"), opens(&named));
         assert_eq!(row("ship #2"), opens(&named));
-        assert_eq!(row("accept it"), opens(&own));
+        assert_eq!(row("accept the mockup"), opens(&own));
         assert_eq!(row("ship it"), opens(&own));
+        // Backlog #798: accepted already, or since the wrap-up.
+        assert_eq!(rows("accept it"), []);
+        assert_eq!(row("accept #2"), opens(&named));
+        as_caller(None, None);
+        w.1.change_item(named.id, accept, None).await.unwrap();
+        assert_eq!(w.1.compute_moves(), []);
     }
 
     #[tokio::test]
