@@ -607,6 +607,7 @@ mod tests {
             busy: false,
             pr: None,
             item: None,
+            repo: None,
             live: Default::default(),
             last_ms: 0,
         }

@@ -525,6 +525,57 @@ mod tests {
         take().await.unwrap();
     }
 
+    /// Backlog #789: a wrap-up's row opens the item it names, in the session's own
+    /// repository, and the session's item only when it names none.
+    #[tokio::test]
+    async fn a_wrap_ups_accept_opens_the_item_it_names() {
+        let w = World::new("named");
+        as_caller(None, None);
+        // The same number in another repository, filed first.
+        let far = w.0.join("far");
+        for repo in [&w.0, &far] {
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let elsewhere = NewItem {
+            title: "elsewhere".into(),
+            cwd: Some(far),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            w.1.add_item(&elsewhere, None, None).unwrap();
+        }
+        let s = w.session("a");
+        as_caller(Some("claude"), Some(&s));
+        let (own, named) = (w.item("its own"), w.item("the named one"));
+        assert_eq!((own.number, named.number), (1, 2));
+        as_caller(None, None);
+        let accept = ItemChange::Status {
+            status: ItemStatus::Open,
+        };
+        w.1.change_item(own.id, accept, None).await.unwrap();
+        as_caller(Some("claude"), Some(&s));
+        w.1.take_item(own.id, None, None, None, false, None)
+            .await
+            .unwrap();
+        let row = |you: &str| {
+            s.set_wrap(Some(valkyrie_proto::Wrap {
+                done: "x".into(),
+                you: vec![you.into()],
+                ..Default::default()
+            }));
+            w.1.reclassify(&s);
+            let moves = w.1.compute_moves();
+            assert_eq!(moves.len(), 1, "{moves:?}");
+            (moves[0].door.clone(), moves[0].what.clone())
+        };
+        let opens = |i: &Item| (valkyrie_proto::Door::Item { id: i.id }, i.title.clone());
+        assert_eq!(row("accept #2"), opens(&named));
+        assert_eq!(row("ship #2"), opens(&named));
+        assert_eq!(row("accept it"), opens(&own));
+        assert_eq!(row("ship it"), opens(&own));
+    }
+
     #[tokio::test]
     async fn what_changed_since_it_was_read_is_shown_again_and_not_accepted() {
         let w = World::new("changed");
