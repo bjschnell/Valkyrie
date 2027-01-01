@@ -73,6 +73,7 @@ const NEVER_REFUSED: &[&str] = &[
     "deleted_docs",
     "free_disk",
     "memory",
+    "answer_told",
 ];
 
 /// What was asked, by its name on the wire, and whether it was ever answered
@@ -947,6 +948,11 @@ async fn steps(w: &World, c: &Client, id: u32) {
     let mockup = of.mockup.unwrap();
     assert_eq!(mockup.state, valkyrie_proto::MockupState::Approved);
     assert!(mockup.unheard, "no agent is on it to hear");
+    let told = w
+        .raw(json!({"t": "answer_told", "of": {"is": "mockup", "id": id}}))
+        .await
+        .unwrap();
+    assert_eq!(told["heard"], false, "{told}");
     let (steps, answers, moved) = c.item_steps(id).await.unwrap();
     assert_eq!((steps.len(), answers.len(), moved.len()), (1, 1, 0));
     refused(c.item_steps(77).await, "77");
