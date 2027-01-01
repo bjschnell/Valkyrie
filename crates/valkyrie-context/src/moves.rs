@@ -263,6 +263,44 @@ fn read_you(you: &str, s: &Source) -> Said {
     said(MoveKind::Other, entry, lower.clone())
 }
 
+/// Whether `you` only accepts items, and none of them waits for it any more (backlog
+/// #798). What it says beside that ("accept the mockup for #12", "accept #12, then
+/// merge PR #4") may still be yours, so it stays.
+fn accepted_already(you: &str, s: &Source) -> bool {
+    const AROUND: [&str; 14] = [
+        "it", "this", "the", "item", "items", "and", "backlog", "please", "bug", "feature",
+        "chore", "spike", "debt", "&",
+    ];
+    let mut words = you.split_whitespace();
+    if !(words.next()).is_some_and(|w| w.eq_ignore_ascii_case("accept")) {
+        return false;
+    }
+    // Ends on its only brackets.
+    let noted = (you.trim_end().strip_suffix(')')).is_some_and(|y| !y.contains(')'));
+    let mut named = Vec::new();
+    for word in words {
+        let bare = word.trim_matches(['(', ')', ',', '.']);
+        if let Some((repo, number)) = bare.split_once('#')
+            && let Ok(number) = number.parse()
+        {
+            let repo = Some(repo).filter(|r| !r.is_empty());
+            match find_item(&Named { repo, number }, s.repo, s.items) {
+                Some(item) => named.push(item),
+                None => return false,
+            }
+        } else if noted && word.starts_with('(') && !named.is_empty() {
+            // Words on the item: "accept #12 (found while on it)".
+            break;
+        } else if !AROUND.iter().any(|a| bare.eq_ignore_ascii_case(a)) {
+            return false;
+        }
+    }
+    if named.is_empty() {
+        named.extend(s.item);
+    }
+    !named.is_empty() && named.iter().all(|i| i.status != ItemStatus::Proposed)
+}
+
 /// What one session leaves on you, the facts winning over its wrap-up: a merge
 /// of a PR that's since merged is a ship; once shipped, nothing; red CI that
 /// ci-fix gave up on is yours to fix, not to merge.
@@ -287,7 +325,8 @@ fn of_entry(s: &Source) -> Vec<Said> {
     }
     let stage = e.work.as_ref().and_then(|w| w.stage);
     if let Some(w) = e.work.as_ref().filter(|_| !live.is_some_and(|l| l.led)) {
-        out.extend(w.you.iter().map(|y| read_you(y, s)));
+        let left = w.you.iter().filter(|y| !accepted_already(y, s));
+        out.extend(left.map(|y| read_you(y, s)));
     }
     // Shipped or dropped since: nothing is left to do on it.
     let closed = |id| s.items.iter().any(|i| i.id == id && i.closed());
@@ -800,8 +839,6 @@ mod tests {
             ("Ship #12 once CI is green", 2),
             ("accept web#12", 3),
             ("accept (web#7)", 4),
-            ("accept #5", 1),
-            ("accept it", 1),
             ("ship it", 1),
             // Not an item's number.
             ("ship it after PR #12", 1),
@@ -818,12 +855,73 @@ mod tests {
         items[0].status = ItemStatus::Shipped;
         assert_eq!(doors(&items, "accept #12"), at(2));
         items[0].status = ItemStatus::Proposed;
+        assert_eq!(doors(&items, "accept #5"), at(1));
+        assert_eq!(doors(&items, "accept it"), at(1));
         let both = [Door::Item { id: 2 }, Door::Item { id: 1 }];
         assert_eq!(doors(&items, "accept #12"), both);
         // Accepting one that's done would reopen it.
         items[0].status = ItemStatus::Open;
         items[1].status = ItemStatus::Shipped;
         assert_eq!(doors(&items, "accept #12"), []);
+    }
+
+    /// Backlog #798: accepted, an item waits on nobody to accept it. What else is
+    /// accepted about it still does.
+    #[test]
+    fn an_accept_goes_once_its_item_is_accepted() {
+        let of = |id: u32, number: u32, repo: &str, status| Item {
+            id,
+            number,
+            project: Some(repo.into()),
+            ..item(status)
+        };
+        let items = [
+            of(1, 5, "/r/app", ItemStatus::Open),
+            of(2, 12, "/r/app", ItemStatus::Open),
+            of(3, 12, "/r/web", ItemStatus::Open),
+            of(4, 13, "/r/app", ItemStatus::Proposed),
+        ];
+        let mut e = entry("a", 10);
+        let mut left = |you: &str| {
+            e.work = Some(work(None, &[you]));
+            let s = Source {
+                item: Some(&items[0]),
+                items: &items,
+                repo: Some(Path::new("/r/app")),
+                ..src(&e)
+            };
+            moves(&[s]).len()
+        };
+        for you in [
+            "accept it",
+            "Accept this item.",
+            "accept #5",
+            "accept #12",
+            "accept #12 please",
+            "accept the bug #12",
+            "accept web#12",
+            "accept (web#12)",
+            "accept #12 (found while on it)",
+            "accept #5, #12 and web#12",
+        ] {
+            assert_eq!(left(you), 0, "{you}");
+        }
+        for you in [
+            "accept #13",
+            "accept #12 and #13",
+            "accept #99",
+            "accept the mockup for #12",
+            "accept the intent change for #12",
+            "accept the enlarge line on #12",
+            "accept #12's mockup",
+            "accept the mockup",
+            "accept decision #12",
+            "accept #12, then merge PR #4",
+            "accept #12 (a flake), then merge PR #4 (green)",
+            "accept it and restart the daemon",
+        ] {
+            assert_eq!(left(you), 1, "{you}");
+        }
     }
 
     #[test]
