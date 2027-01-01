@@ -92,8 +92,7 @@ export function Inbox({
   const [swiped, setSwiped] = useState<string | null>(null);
   // Everything waiting on you, drawn in its own order (#402): a low disk, then
   // sessions (Ask, Stuck) as cards and the moves a finished session's work leaves
-  // (#359), those that hold other work up first (#758), then records (Decide, Filed), and offers to start, which are drawn
-  // but not counted (#687). Sessions lists every session in tab
+  // (#359), those that hold other work up first (#758), then records (Decide, Filed). Sessions lists every session in tab
   // order whatever its state, the waiting ones too, so its rows never move and
   // its count never drops when one asks (#387). A row keeps its number, which
   // Alt+digit goes to.

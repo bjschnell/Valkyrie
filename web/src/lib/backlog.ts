@@ -4,7 +4,7 @@
 import { ITEM_KINDS } from "../proto";
 import { bySpot, spot } from "./place";
 import { asksAtDesign, type FlowState } from "./flow";
-import type { Item, ItemChange, ItemFacts, ItemKind, ItemNote, KeptItem, LaunchOffer, Priority, SessionInfo, ShippedItem } from "../proto";
+import type { Item, ItemChange, ItemFacts, ItemKind, ItemNote, KeptItem, Priority, SessionInfo, ShippedItem } from "../proto";
 
 export type Lane = "proposed" | "needs" | "running" | "review" | "backlog" | "done";
 
@@ -482,13 +482,6 @@ export function editChange(
   }
   return Object.keys(change).length > 1 ? change : null;
 }
-
-/** The launch offers the board shows: the shown repository's, or every one. */
-export const launchesShown = (offers: LaunchOffer[], repo: RepoFilter) =>
-  offers.filter((o) => repo === null || o.project === repo);
-
-/** What a launch offer starts: `claude`, `codex · gpt-5`. */
-export const launchesOn = (o: LaunchOffer) => (o.model ? `${o.agent} · ${o.model}` : o.agent);
 
 /** The agent `item` starts on: the one it was last launched with (decision #46),
  * else `fallback` (the agent last picked on this device), else claude. */

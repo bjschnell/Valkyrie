@@ -42,11 +42,11 @@ a job's page links each run's report, whichever host it's on. In the TUI,
 `valk --remote <host>` shows that host's reports.
 
 The rest of Needs you works the same way: every connected host's
-waiting sessions, decisions to review, ready items, agent-filed items, proposed
+waiting sessions, decisions to review, agent-filed items, proposed
 jobs, next moves (ship, accept, merge) and a low disk are in the one list, tagged
 with the host. In the web app your answer goes to the host it came from. With
 that host's pushes turned on in Settings → Connections, they count on the phone's
-badge (all but ready items, since nothing is blocked on those), and decisions, ready items, proposed jobs and a low disk push as home's do.
+badge, and decisions, proposed jobs and a low disk push as home's do.
 
 The TUI only reads another host's Needs you, and it needs that host's pushes
 turned on too. Each row starts with the host's name and counts with yours, and

@@ -734,7 +734,7 @@ async fn another_machines_daemon_is_followed_through_ssh() {
 }
 
 #[test]
-fn a_decision_and_a_ready_item_wait_for_you_to_be_away() {
+fn a_decision_waits_for_you_to_be_away_and_an_offer_is_no_news() {
     let decision: Decision = serde_json::from_value(serde_json::json!({
         "id": 12, "project": "/r/app", "title": "use pnpm", "body": "", "kind": "decision",
         "status": "proposed", "created": 0, "updated": 3
@@ -761,10 +761,8 @@ fn a_decision_and_a_ready_item_wait_for_you_to_be_away() {
     assert!(tray.due(now, now - 1_000, false).is_empty(), "you're here");
     let notes = tray.due(now, 0, false);
     let titles: Vec<&str> = notes.iter().map(|n| n.title.as_str()).collect();
-    assert_eq!(
-        titles,
-        ["Ready to start: #7 fix it", "A decision to review"]
-    );
+    // What the supervisor offers to start is never one (#794).
+    assert_eq!(titles, ["A decision to review"]);
 }
 
 #[test]

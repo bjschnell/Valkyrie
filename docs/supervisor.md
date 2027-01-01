@@ -117,10 +117,11 @@ session starts the piece by itself:
 
 Once the week's quota reaches `quota_hold` (100% unless `settings.toml` says
 otherwise), no policy starts a ready item or wakes an agent to fix CI or merge the
-base. What's offered stays in Needs you, marked held, with the reason and when the
-week resets:
+base. A flagged session's step stays in Needs you, marked held, with the reason and
+when the week resets:
 
-- You can still take it: **Start anyway**, or the step with "anyway" after it.
+- You can still take it: the step with "anyway" after it. A ready item waits on the
+  TUI's board and supervisor page, and starting it yourself isn't held.
 - It isn't counted and isn't pushed to your phone until the week resets. Then it's
   offered again, or the policy takes it. If the pull request changed meanwhile,
   the step is only offered.
@@ -164,8 +165,10 @@ restarts are dropped.
 When an accepted item nobody's on has every
 blocker shipped or dropped, and fewer than `max_running` agent sessions run in
 its repository (3 unless `settings.toml` says `max_running = N`; yours count
-too), the board offers to start it on its last agent and model: `R` starts it
-and `X` leaves it in the TUI, or Start and Leave on the web board. When nothing
+too), the TUI's board offers to start it on its last agent and model: `R` starts it
+and `X` leaves it. The offer isn't in Needs you and isn't pushed to your phone, since
+the supervisor doesn't know your real build order or priority. On the web, start
+items from the backlog or Home's ready list. When nothing
 is ready, a model is asked once whether the first waiting item really needs its
 unfinished blocker. Start two items this way and a `template: launch` / `on:
 ready` policy is proposed, and once accepted it starts them on its own.
@@ -309,9 +312,9 @@ requests it watches and opens its session.
 - **Waiting on you** (TUI): flagged pull requests with the step offered, ready
   items it offers to start, and step policies it learned from your answers.
   Each is answered right there (`a` takes, `o` the other step, `d` leaves or
-  rejects). They still show
-  where they always did, on the session and the board, too. On the web a flag is
-  on its session's card, and the rest are Decide rows on Home.
+  rejects). Flags also show on their session and offers on the board. On the web a
+  flag is on its session's card, policies are Decide rows on Home, and offers to
+  start aren't shown.
 - **Pull requests:** each open pull request of yours the poll read on its last
   pass, each repository's in the order to merge them (numbered when there are
   two or more), with why, whom each collides with, and when it reads them next. One

@@ -2467,22 +2467,6 @@ export async function hideFindings(): Promise<void> {
   }
 }
 
-/** Starts or leaves the ready item `host`'s supervisor offers. Started, the new session's id. */
-export async function answerLaunch(offer: LaunchOffer, launch: boolean, host: string = HOME): Promise<SessionId | null> {
-  try {
-    const reply = await need(host).request({ t: "answer_launch", project: offer.project, id: offer.id, launch });
-    if (reply.t === "session") {
-      reportColors(reply.info.id, host);
-      return reply.info.id;
-    }
-    if (reply.t === "text") toast(reply.text);
-    return null;
-  } catch (e) {
-    toast((e as Error).message);
-    return null;
-  }
-}
-
 /** Takes a step on a flagged session: the one offered, its alternative, or leave. */
 export async function takeStep(
   session: SessionId,

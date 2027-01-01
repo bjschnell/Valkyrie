@@ -380,6 +380,13 @@ describe("the home pane", () => {
     expect(page.hash()).toBe("#/s/40");
   });
 
+  // Needs you doesn't list what the supervisor offers, so it's ready here like the rest (#794).
+  it("lists one the supervisor offers to start too", async () => {
+    await show([task(1)]);
+    await page.push(page.home, { t: "items", items: [task(1)], launches: [{ id: 3, project: API, item: 1, number: 1, title: "t", agent: "claude", why: "next", made: 1 }] });
+    expect(starts()).toHaveLength(1);
+  });
+
   it("moves through them with j and k, and lets go with Escape", async () => {
     await show([1, 2].map((n) => task(n)));
     starts()[0].focus();

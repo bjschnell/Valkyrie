@@ -102,9 +102,9 @@ export function spoken(phrases: string): string[] {
  * no PR, in the order to work them; ready ones first, blocked ones after them
  * (greyed, decision #77). `skip`: launch offers already in Needs you.
  */
-export function pickable(items: Item[], sessions: SessionInfo[], boot: number, skip: Set<number>, n = 6): Found[] {
+export function pickable(items: Item[], sessions: SessionInfo[], boot: number, n = 6): Found[] {
   const found = items
-    .filter((i) => i.status === "open" && !!i.project && !skip.has(i.id) && !i.pr && (i.sessions?.length ?? 0) === 0 && !liveSession(i, sessions, boot))
+    .filter((i) => i.status === "open" && !!i.project && !i.pr && (i.sessions?.length ?? 0) === 0 && !liveSession(i, sessions, boot))
     .sort(order(items))
     .map((i) => foundItem(i, items, sessions, boot));
   const ready = found.filter((f) => f.pick === "start");

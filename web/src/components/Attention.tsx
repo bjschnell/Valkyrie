@@ -1,7 +1,7 @@
 // The records in the attention queue (#251): a disk running low (#300), agents
 // waiting for memory (#593), a job's
 // failed run (#527), decisions
-// agents proposed and the supervisor's ready items, each batched as one row that
+// agents proposed, batched as one row that
 // opens to its list (#687), proposed jobs, and agent-filed backlog items batched
 // per repository. Each is a row with a square marker and its kind in a word
 // (#338) that opens into the card that answers it; sessions keep their round dot
@@ -9,15 +9,13 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { attention, bytes, entryLine, filedLine, holdingUp, memoryTitle, memoryWhy, moveDo, moveOpens, needsCount, onlySetAside, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { askKey } from "../lib/asks";
-import { base, launchesOn } from "../lib/backlog";
 import { HOME, sessionHash } from "../lib/fleet";
-import { heldNote } from "../lib/quota";
 import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
 import { docHash, HASH, itemHash } from "../lib/routes";
 import { openToReply } from "../lib/reply";
 import { age } from "../lib/time";
-import { answerLaunch, approvePlan, freeDisk, hideFindings, openBacklogAt, setStatus, useApp } from "../store";
-import type { Item, LaunchOffer, Move } from "../proto";
+import { approvePlan, freeDisk, hideFindings, openBacklogAt, setStatus, useApp } from "../store";
+import type { Item, Move } from "../proto";
 import { ProposalCard } from "./Decisions";
 import { JobProposalCard } from "./JobProposalCard";
 import { Chevron } from "./icons";
@@ -27,7 +25,6 @@ export function useAttention(): Attn[] {
   const queue = useApp((s) => s.queue);
   const moves = useApp((s) => s.moves);
   const proposals = useApp((s) => s.proposals);
-  const launches = useApp((s) => s.launches);
   const items = useApp((s) => s.items);
   const disk = useApp((s) => s.disk);
   const memory = useApp((s) => s.memory);
@@ -43,7 +40,6 @@ export function useAttention(): Attn[] {
       queue: h.queue,
       moves: h.moves,
       proposals: h.proposals,
-      launches: h.launches,
       items: h.items,
       jobProposals: h.jobProposals,
       disk: h.disk,
@@ -53,8 +49,8 @@ export function useAttention(): Attn[] {
       reports,
       open.map(([host, h]) => ({ host, reports: h.reports })),
     );
-    return attention({ queue, moves, proposals, launches, items, disk, memory, doctor, far, jobProposals, failed });
-  }, [queue, moves, proposals, launches, items, disk, memory, doctor, hosts, jobProposals, reports]);
+    return attention({ queue, moves, proposals, items, disk, memory, doctor, far, jobProposals, failed });
+  }, [queue, moves, proposals, items, disk, memory, doctor, hosts, jobProposals, reports]);
 }
 
 /** How many wait on you: the one number the heading, badge and title show. */
@@ -65,7 +61,7 @@ export type RecordItem = RecordAttn;
 export const isRecord = (a: Attn): a is RecordItem =>
   a.kind !== "ask" && a.kind !== "stuck" && a.kind !== "done" && a.kind !== "move";
 
-export const isBatch = (a: Attn): a is BatchAttn => a.kind === "decide" || a.kind === "ready";
+export const isBatch = (a: Attn): a is BatchAttn => a.kind === "decide";
 
 export const isMove = (a: Attn): a is MoveAttn => a.kind === "move";
 
@@ -250,11 +246,10 @@ export function EntryRow({ e, picked, open, current, onToggle }: { e: Entry; pic
   );
 }
 
-const EntryCard = ({ e }: { e: Entry }) =>
-  e.what === "decision" ? <ProposalCard d={e.decision} host={e.host} /> : <LaunchCard offer={e.offer} host={e.host} />;
+const EntryCard = ({ e }: { e: Entry }) => <ProposalCard d={e.decision} host={e.host} />;
 
-/** The card that answers a record: Accept · Edit · Reject for a decision, Start or
- * Leave for a ready item, Approve · Edit · Reject for a proposed job, Accept or
+/** The card that answers a record: Accept · Edit · Reject for a decision,
+ * Approve · Edit · Reject for a proposed job, Accept or
  * drop for filed items. A batch's is its oldest's, as in the TUI. */
 export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
@@ -264,41 +259,6 @@ export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "failed") return <FailedCard a={a} />;
   if (a.kind === "job") return <JobProposalCard p={a.proposal} host={a.host} />;
   return <EntryCard key={a.list[0].key} e={a.list[0]} />;
-}
-
-function LaunchCard({ offer, host }: { offer: LaunchOffer; host: string }) {
-  const [busy, setBusy] = useState(false);
-  const act = async (start: boolean) => {
-    setBusy(true);
-    try {
-      await answerLaunch(offer, start, host);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <section className="supervisor-card">
-      <div className="supervisor-card-head">
-        <span className="tag">{offer.held ? "held" : "ready"}</span>
-        <span className="supervisor-card-title">
-          #{offer.number} {offer.title}
-        </span>
-      </div>
-      <div className="supervisor-card-sub">
-        {offer.why} · on {launchesOn(offer)} · {base(offer.project)}
-        {host !== HOME && ` · on ${host}`}
-      </div>
-      {offer.held && <div className="supervisor-card-sub">{heldNote(offer.held)}</div>}
-      <div className="order-actions">
-        <button className="ghost" disabled={busy} onClick={() => void act(false)}>
-          Leave
-        </button>
-        <button className="primary" disabled={busy} onClick={() => void act(true)}>
-          {offer.held ? "Start anyway" : "Start"}
-        </button>
-      </div>
-    </section>
-  );
 }
 
 /** A disk running low: how much is free on each, and Free space, which deletes

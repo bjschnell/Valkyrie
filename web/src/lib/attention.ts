@@ -1,6 +1,7 @@
 // One attention queue (#251): everything that waits on the user is an item in the
 // Inbox's Needs you group, and the badge, tab title and app badge count them all
-// but the offers to start, which nothing is blocked on (`needsCount`, #687).
+// (`needsCount`). What the supervisor offers to start isn't one: it doesn't know
+// the real build order or priority (#794).
 // Sessions are round dots (Ask, Stuck); moves (#359) are what a finished
 // session's work leaves on you, a verb and its object; records are squares
 // (Disk, Failed, Decide, Filed). A turn that ended with nothing on you isn't
@@ -12,36 +13,29 @@ import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import { comesWith } from "./refine";
 import { atHost } from "./routes";
-import type { Decision, Door, Item, Finding, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
-import { heldLine } from "./quota";
+import type { Decision, Door, Item, Finding, JobProposal, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
 import { proposer } from "./jobProposals";
 import { headline, outcome, type HostReport } from "./reports";
 import { nested } from "./sessionOrder";
 
-export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "job" | "filed" | "ready" | "doctor";
+export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "job" | "filed" | "doctor";
 
 /** The order kinds are drawn in; oldest first within each. The sessions (ask,
  * stuck, done) and moves among them go by `needsOrder` instead (#758). A disk
- * running low goes first: with it full, nothing else gets done (#300). Offers to start and
- * the install's upkeep go last: nothing is blocked on them (#687, #373). */
-export const ATTN_ORDER: AttnKind[] = ["disk", "memory", "ask", "stuck", "done", "move", "failed", "decide", "job", "filed", "ready", "doctor"];
+ * running low goes first: with it full, nothing else gets done (#300). The
+ * install's upkeep goes last: nothing is blocked on it (#373). */
+export const ATTN_ORDER: AttnKind[] = ["disk", "memory", "ask", "stuck", "done", "move", "failed", "decide", "job", "filed", "doctor"];
 
-/** One of a batched row's list: a decision proposal, or a ready item the
- * supervisor offers to start. */
-export type Entry = { key: string; since: number; host: string } & (
-  | { what: "decision"; decision: Decision }
-  | { what: "launch"; offer: LaunchOffer }
-);
+/** One of a batched row's list: a decision proposal. */
+export type Entry = { key: string; since: number; host: string; decision: Decision };
 
 export type Attn =
   /** `host`: the session's machine, `HOME` for this one. */
   | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem; host: string }
   /** Something only you can do that a session's work leaves (#359). `host` here and below: whose it is, and who hears the answer (#524). */
   | { kind: "move"; key: string; since: number; move: Move; host: string }
-  /** Decisions agents proposed on `host`, and the ready items its supervisor
-   * offers to start: a row each, opening to its list, oldest first (#687). */
+  /** Decisions agents proposed on `host`: one row, opening to its list, oldest first (#687). */
   | { kind: "decide"; key: string; since: number; list: Entry[]; host: string }
-  | { kind: "ready"; key: string; since: number; list: Entry[]; host: string }
   /** A job an agent proposed (#522): a row each, since each is approved on its spec. */
   | { kind: "job"; key: string; since: number; proposal: JobProposal; host: string }
   /** Agent-filed backlog items in one repository on one host, as one row. */
@@ -111,7 +105,6 @@ export const findingsPushed = (was: Findings, list: Finding[]): Findings => ({
 export interface HostWaiting {
   queue: QueueItem[];
   proposals: Decision[];
-  launches: LaunchOffer[];
   items: Item[];
   /** What the running sessions' work leaves on you, (#359). */
   moves?: Move[];
@@ -146,18 +139,10 @@ function waitingOn(host: string, w: HostWaiting): Attn[] {
   }));
   for (const move of w.moves ?? [])
     out.push({ kind: "move", key: `${moveKey(move)}${at}`, since: moveSince(move), move, host });
-  const batch = (kind: "decide" | "ready", list: Entry[]) => {
-    list.sort((a, b) => a.since - b.since);
-    if (list.length > 0) out.push({ kind, key: `${kind}${at}`, since: list[0].since, list, host });
-  };
-  batch(
-    "decide",
-    w.proposals.map((decision) => ({ key: `d${decision.project}#${decision.id}${at}`, since: decision.created * 1000, what: "decision", decision, host })),
-  );
-  batch(
-    "ready",
-    w.launches.map((offer) => ({ key: `l${offer.project}:${offer.id}${at}`, since: offer.made * 1000, what: "launch", offer, host })),
-  );
+  const list = w.proposals
+    .map((decision): Entry => ({ key: `d${decision.project}#${decision.id}${at}`, since: decision.created * 1000, decision, host }))
+    .sort((a, b) => a.since - b.since);
+  if (list.length > 0) out.push({ kind: "decide", key: `decide${at}`, since: list[0].since, list, host });
   for (const proposal of w.jobProposals ?? [])
     out.push({ kind: "job", key: `j${proposal.id}${at}`, since: proposal.made_ms, proposal, host });
   const byRepo = new Map<string, Item[]>();
@@ -204,19 +189,19 @@ export const isQuiet = (a: Attn): boolean => a.kind === "move" && !!a.move.quiet
 const stepHeld = (a: Attn) => "item" in a && !!a.item.flag?.step?.held;
 
 /** Listed in Needs you, though nothing is blocked on it. */
-export const unblocking = (a: Attn) => a.kind === "ready" || a.kind === "doctor" || isQuiet(a);
+export const unblocking = (a: Attn) => a.kind === "doctor" || isQuiet(a);
 
 /** How many wait on you: the heading's, the badge's and the notifications' one
  * number, as the TUI and `notify.rs` count it. A batched row counts what's in it,
- * offers to start, the install's upkeep and a quiet move none (#687, #373, #747). */
+ * the install's upkeep and a quiet move none (#373, #747). */
 export const needsCount = (list: Attn[]): number =>
   list.reduce((n, a) => n + (unblocking(a) || stepHeld(a) ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
 
-/** A record in Needs you: decisions, ready items, a job, filed items or a low disk. */
+/** A record in Needs you: decisions, a job, filed items or a low disk. */
 export type RecordAttn = Exclude<Attn, { kind: "ask" | "stuck" | "done" | "move" }>;
 
 /** A record that's several as one row, which opens to its list. */
-export type BatchAttn = Extract<Attn, { kind: "decide" | "ready" }>;
+export type BatchAttn = Extract<Attn, { kind: "decide" }>;
 
 /** A move in Needs you. */
 export type MoveAttn = Extract<Attn, { kind: "move" }>;
@@ -277,12 +262,6 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
   if (a.kind === "filed") return says(filedLine(a), a.items.map((i) => i.title));
   if (a.kind === "decide")
     return says(`${a.list.length} decision${a.list.length === 1 ? "" : "s"} to review`, a.list.map((e) => entryLine(e).name));
-  if (a.kind === "ready") {
-    const held = a.list.flatMap((e) => (e.what === "launch" && e.offer.held ? [heldLine(e.offer.held)] : []));
-    const all = held.length === a.list.length;
-    const titles = a.list.map((e) => `${entryLine(e).where} ${entryLine(e).name}`);
-    return says(`${a.list.length} ${all ? "held" : "ready to start"}`, all ? [...held.slice(0, 1), ...titles] : titles);
-  }
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: from(), ask: diskLine(a.low) };
   if (a.kind === "memory") return { word: memoryTitle(a.low), name: memoryTitle(a.low), where: from(), ask: memoryLine(a.low) };
   if (a.kind === "doctor") return says("Install needs a look", a.findings.map((f) => f.title));
@@ -304,16 +283,10 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
 /** A row in a batch's list: its name, where it's from, what it asks. The batch's
  * own row says which host. */
 export function entryLine(e: Entry): { name: string; where: string; ask: string } {
-  if (e.what === "decision")
-    return {
-      name: e.decision.title,
-      where: `${base(e.decision.project)} · ${e.decision.kind} #${e.decision.id}`,
-      ask: e.decision.fresh?.review ? "still true?" : "to accept or reject",
-    };
   return {
-    name: e.offer.title,
-    where: `${base(e.offer.project)}#${e.offer.number}`,
-    ask: e.offer.held ? heldLine(e.offer.held) : e.offer.why ? `start it? · ${e.offer.why}` : "start it?",
+    name: e.decision.title,
+    where: `${base(e.decision.project)} · ${e.decision.kind} #${e.decision.id}`,
+    ask: e.decision.fresh?.review ? "still true?" : "to accept or reject",
   };
 }
 

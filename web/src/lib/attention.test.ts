@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, memoryLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, memoryLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, recordLine, sessionKind, sessionRows, type Waiting } from "./attention";
 import cases from "../../../crates/valkyrie-proto/tests/fixtures/needs_order.json";
 import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
@@ -20,7 +20,7 @@ const item = (id: number, project: string | undefined, created: number, more: Pa
   ({ id, number: id, title: `i${id}`, status: "proposed", project, created, by: "claude", ...more }) as unknown as Item;
 
 const list = (w: Partial<Waiting>) =>
-  attention({ queue: [], proposals: [], launches: [], items: [], ...w });
+  attention({ queue: [], proposals: [], items: [], ...w });
 
 interface Case {
   name: string;
@@ -42,24 +42,23 @@ describe("sessionKind", () => {
 
 describe("attention", () => {
   it("tags another host's waiting sessions, whose ids may be home's too (ADR-0026 §3)", () => {
-    const got = list({ queue: [q(1, "needs_input", 5)], far: [{ host: "box", queue: [q(1, "needs_input", 2)], proposals: [], launches: [], items: [] }] });
+    const got = list({ queue: [q(1, "needs_input", 5)], far: [{ host: "box", queue: [q(1, "needs_input", 2)], proposals: [], items: [] }] });
     expect(got.map((a) => a.key)).toEqual(["s1@box", "s1"]);
     expect(got.map((a) => (a.kind === "ask" ? a.host : null))).toEqual(["box", ""]);
   });
   it("merges every kind another host has waiting, keyed and tagged by host (#524)", () => {
     const same = {
       proposals: [decision(7, 2)],
-      launches: [offer(1, 1)],
       items: [item(1, "/r/api", 0)],
       moves: [mv("ship", "ship #4", { to: "item", id: 9 })],
       jobProposals: [{ id: 3, made_ms: 5000, by: "claude", job: { name: "mail" } } as unknown as JobProposal],
     };
     const got = list({ ...same, far: [{ host: "box", queue: [], ...same }] });
     // Same ids and paths on both machines: no row stands in for the other's.
-    expect(new Set(got.map((a) => a.key)).size).toBe(10);
+    expect(new Set(got.map((a) => a.key)).size).toBe(8);
     const far = got.filter((a) => a.kind !== "disk" && a.host === "box");
-    expect(far.map((a) => a.key)).toEqual(["mship:ship #4@box", "decide@box", "j3@box", "f/r/api@box", "ready@box"]);
-    for (const a of far) if (a.kind === "decide" || a.kind === "ready" || a.kind === "job" || a.kind === "filed") expect(recordLine(a).where).toMatch(/(^| · )on box$/);
+    expect(far.map((a) => a.key)).toEqual(["mship:ship #4@box", "decide@box", "j3@box", "f/r/api@box"]);
+    for (const a of far) if (a.kind === "decide" || a.kind === "job" || a.kind === "filed") expect(recordLine(a).where).toMatch(/(^| · )on box$/);
     for (const a of got) if (a.kind === "decide" && a.host === "") expect(recordLine(a).where).not.toMatch(/(^| )on /);
   });
   // The cases the TUI is tested on too (`needs_you_goes_by_what_it_holds_up…`).
@@ -72,45 +71,46 @@ describe("attention", () => {
           moves: rows.filter((r) => !r.session).map((r) => ({ ...mv((r.kind ?? "ship") as MoveKind, r.key, { to: "item", id: r.n }, r.since), since_ms: r.first, holds: r.holds })),
         };
       };
-      const got = list({ ...of(false), far: [{ host: "box", proposals: [], launches: [], items: [], ...of(true) }] });
+      const got = list({ ...of(false), far: [{ host: "box", proposals: [], items: [], ...of(true) }] });
       expect(got.map((a) => (a.kind === "move" ? a.move.text : "item" in a ? a.item.name : a.key))).toEqual(c.want);
     });
 
-  it("orders sessions, Decide, Filed, Ready, oldest first within each", () => {
+  it("orders sessions, Decide, Filed, oldest first within each", () => {
     const got = list({
       queue: [q(1, "review_ready", 5), q(2, "needs_input", 9), q(3, "blocked", 1), q(4, "needs_input", 3)],
       proposals: [decision(7, 2)],
-      launches: [offer(1, 1)],
       items: [item(10, "/r/web", 0)],
     });
-    expect(got.map((a) => a.key)).toEqual(["s3", "s4", "s1", "s2", "decide", "f/r/web", "ready"]);
+    expect(got.map((a) => a.key)).toEqual(["s3", "s4", "s1", "s2", "decide", "f/r/web"]);
   });
 
-  it("folds decisions and offers to start into a row each per host, oldest first inside (#687)", () => {
+  it("folds decisions into a row per host, oldest first inside (#687)", () => {
     const got = list({
       proposals: [decision(7, 9), decision(8, 2)],
-      launches: [offer(1, 4), offer(2, 3)],
-      far: [{ host: "box", queue: [], proposals: [decision(7, 1)], launches: [], items: [] }],
+      far: [{ host: "box", queue: [], proposals: [decision(7, 1)], items: [] }],
     });
     expect(got.map((a) => ("list" in a ? [a.key, a.since, a.list.map((e) => e.key)] : a.key))).toEqual([
       ["decide@box", 1000, ["d/r/api#7@box"]],
       ["decide", 2000, ["d/r/api#8", "d/r/api#7"]],
-      ["ready", 3000, ["l/r/api:2", "l/r/api:1"]],
     ]);
+  });
+
+  // The supervisor doesn't know the real build order or priority.
+  it("leaves out what the supervisor offers to start, home's and another host's (#794)", () => {
+    const launches = [offer(1, 1), offer(2, 1)];
+    expect(list({ launches, far: [{ host: "box", queue: [], proposals: [], launches, items: [] }] } as never)).toEqual([]);
   });
 
   // The same as `the_badge_counts_everything_the_app_counts` in notify.rs, and the
   // TUI's `one_count_is_shown_the_same_everywhere`.
-  it("counts what's in a batched row, and offers to start not at all (#687)", () => {
+  it("counts what's in a batched row (#687)", () => {
     const got = list({
       queue: [q(1, "needs_input", 0)],
       proposals: [decision(1, 0), decision(2, 0)],
-      launches: [offer(1, 1)],
       items: [item(1, "/r/api", 0), item(2, "/r/api", 0), item(3, "/r/web", 0), item(4, "/r/api", 0, { filed_by: [1, 9], taken: [9] }), item(5, "/r/web", 0, { status: "open" })],
     });
     expect(needsCount(got)).toBe(6);
-    expect(needsCount(list({ launches: [offer(1, 1), offer(2, 1)] }))).toBe(0);
-    expect(needsCount(list({ far: [{ host: "box", queue: [], proposals: [decision(1, 0), decision(2, 0)], launches: [offer(1, 1)], items: [] }] }))).toBe(2);
+    expect(needsCount(list({ far: [{ host: "box", queue: [], proposals: [decision(1, 0), decision(2, 0)], items: [] }] }))).toBe(2);
   });
 
   it("batches agent-filed items per repository, one row each", () => {
@@ -146,8 +146,8 @@ describe("moves (#359)", () => {
 
   it("nothing waits on go under everything and count for nothing (#747)", () => {
     const ask = { ...mv("other", "is #8 what you meant?", { to: "item", id: 9 }), quiet: true };
-    const got = list({ moves: [ask, mv("ship", "ship #4", { to: "item", id: 4 }, 9)], launches: [offer(1, 1)] });
-    expect(got.map((a) => a.key)).toEqual(["mship:ship #4", "ready", "mother:is #8 what you meant?"]);
+    const got = list({ moves: [ask, mv("ship", "ship #4", { to: "item", id: 4 }, 9)] });
+    expect(got.map((a) => a.key)).toEqual(["mship:ship #4", "mother:is #8 what you meant?"]);
     expect(needsCount(got)).toBe(1);
     expect(moveOpens(ask)).toBe("Answer");
   });
@@ -186,7 +186,7 @@ describe("a low disk", () => {
     expect(list({ disk: { low: [], since: 0 } })).toEqual([]);
   });
   it("is a row per host, saying which (#542)", () => {
-    const far = [{ host: "box", queue: [q(1, "needs_input", 0)], proposals: [], launches: [], items: [], disk: { low, since: 3 } }];
+    const far = [{ host: "box", queue: [q(1, "needs_input", 0)], proposals: [], items: [], disk: { low, since: 3 } }];
     const got = list({ disk: { low, since: 5 }, far });
     expect(got.map((a) => a.key)).toEqual(["disk@box", "disk", "s1@box"]);
     expect(got.flatMap((a) => (a.kind === "disk" ? [[a.host, recordLine(a).where]] : []))).toEqual([
@@ -209,10 +209,10 @@ describe("a low disk", () => {
 describe("an install that needs a look (#373)", () => {
   const doctor = { list: [{ title: "2 dead sockets", problem: true, fixable: true }, { title: "web runs an older build", problem: true, fixable: false }], since: 7 };
   it("is home's last row, which never counts", () => {
-    const got = list({ launches: [offer(1, 1)], queue: [q(1, "needs_input", 0)], doctor });
-    expect(got.map((a) => a.kind)).toEqual(["ask", "ready", "doctor"]);
+    const got = list({ queue: [q(1, "needs_input", 0)], doctor });
+    expect(got.map((a) => a.kind)).toEqual(["ask", "doctor"]);
     expect(needsCount(got)).toBe(1);
-    expect(recordLine(got[2] as never)).toMatchObject({ name: "Install needs a look", ask: "2 dead sockets · web runs an older build" });
+    expect(recordLine(got[1] as never)).toMatchObject({ name: "Install needs a look", ask: "2 dead sockets · web runs an older build" });
     expect(list({ doctor: { list: [], since: 0 } })).toEqual([]);
   });
 });
@@ -226,7 +226,7 @@ describe("agents waiting for memory (#593)", () => {
     held: [{ what: "#12 Fix login", since_ms: 9 }, { what: "a prompt to api", session: 3, since_ms: 5 }],
   };
   it("are one row per host, after a low disk and before every session", () => {
-    const far = [{ host: "box", queue: [], proposals: [], launches: [], items: [], memory }];
+    const far = [{ host: "box", queue: [], proposals: [], items: [], memory }];
     const got = list({ queue: [q(1, "needs_input", 0)], disk: { low: [{ path: "/srv", free: 1, total: 2 }], since: 7 }, memory, far });
     expect(got.map((a) => a.key)).toEqual(["disk", "memory", "memory@box", "s1"]);
     expect(got[1].since).toBe(5);
@@ -253,24 +253,15 @@ describe("filedLine", () => {
 });
 
 describe("recordLine", () => {
-  // #338: a decision an agent proposed and a ready item the supervisor offers
-  // used to share one violet square and read alike; kinds are words (UI rule 4).
+  // #338: records used to share one violet square and read alike; kinds are words (UI rule 4).
   it("says each record's kind in words of its own", () => {
     const got = list({
       proposals: [decision(7, 2)],
-      launches: [offer(1, 1)],
       items: [item(10, "/r/web", 0)],
       disk: { low: [{ path: "/srv", free: 1, total: 2 }], since: 0 },
     });
-    const names = got.map((a) => (a.kind === "decide" || a.kind === "ready" || a.kind === "filed" || a.kind === "disk" ? recordLine(a).name : ""));
-    expect(names).toEqual(["Disk low", "1 decision to review", "1 item to accept · web", "1 ready to start"]);
-  });
-
-  it("says what a ready item is: a backlog item to start, not a decision", () => {
-    const [a] = list({ launches: [{ ...offer(1, 1), title: "Fix login", number: 42, why: "next in the backlog" }] });
-    if (a.kind !== "ready") throw new Error(a.kind);
-    expect(recordLine(a)).toMatchObject({ name: "1 ready to start", ask: "api#42 Fix login" });
-    expect(entryLine(a.list[0])).toEqual({ name: "Fix login", where: "api#42", ask: "start it? · next in the backlog" });
+    const names = got.map((a) => (a.kind === "decide" || a.kind === "filed" || a.kind === "disk" ? recordLine(a).name : ""));
+    expect(names).toEqual(["Disk low", "1 decision to review", "1 item to accept · web"]);
   });
 });
 

@@ -113,9 +113,8 @@ describe("pickable", () => {
       item({ id: 4, pr: "https://x/pull/1" }),
       item({ id: 5, project: undefined }),
       item({ id: 6 }),
-      item({ id: 7 }),
     ];
-    expect(pickable(items, [], 7, new Set([7])).map((f) => [f.item.id, f.pick])).toEqual([
+    expect(pickable(items, [], 7).map((f) => [f.item.id, f.pick])).toEqual([
       [1, "start"],
       [6, "start"],
       [2, "blocked"],

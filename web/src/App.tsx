@@ -518,7 +518,7 @@ export function App() {
       .filter((id) => s.sessions.some((x) => x.id === id && x.kind !== "chat"))
       .join(","),
   );
-  // Offers to start and the install's upkeep wait on nobody, so with only those it's the composer (#687).
+  // The install's upkeep waits on nobody, so with only that it's the composer (#687).
   const pressed = useApp((s) => s.pressed);
   const topRecord = attn.find((a): a is RecordItem => isRecord(a) && !unblocking(a));
   useEffect(() => {
