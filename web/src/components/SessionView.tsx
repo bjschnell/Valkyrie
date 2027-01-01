@@ -684,7 +684,7 @@ function Composer({ session, area }: { session: string; area: RefObject<HTMLText
               send();
             }
             // Back to the keys above; the draft stays.
-            if (e.key === "Escape") area.current?.blur();
+            if (e.key === "Escape" && !composing(e)) area.current?.blur();
           }}
         />
         <MicButton value={text} onChange={setText} />

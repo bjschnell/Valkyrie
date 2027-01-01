@@ -5,7 +5,8 @@ import type { Modes } from "../proto";
 const enc = new TextEncoder();
 
 /** The key is an input method's: Enter here picks the word being composed, not
- * Send. Safari ends the composing first and marks that Enter only by its code.
+ * Send, and Escape drops it, not the page. Safari ends the composing first and
+ * marks those keys only by their code.
  * Takes React's event or the browser's own. */
 export const composing = (e: { keyCode: number } & ({ nativeEvent: { isComposing: boolean } } | { isComposing: boolean })) =>
   ("nativeEvent" in e ? e.nativeEvent : e).isComposing || e.keyCode === 229;

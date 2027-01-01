@@ -114,7 +114,7 @@ function Reply({ chatKey, host }: { chatKey: string; host: string }) {
             e.preventDefault();
             void send();
           }
-          if (e.key === "Escape") area.current?.blur();
+          if (e.key === "Escape" && !composing(e)) area.current?.blur();
         }}
       />
       <MicButton value={text} onChange={setText} />

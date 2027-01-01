@@ -154,6 +154,14 @@ describe("a session's changes", () => {
     expect(box.value).toBe("日本");
   });
 
+  it("keep the keyboard in the box on an input method's Escape", async () => {
+    await open();
+    const box = screen.getByPlaceholderText<HTMLTextAreaElement>("Ask for changes");
+    await page.fill(box, "日本");
+    pickWord(box, "Escape");
+    expect(document.activeElement).toBe(box);
+  });
+
   it("keep your reply when it couldn't be sent", async () => {
     await open();
     const box = screen.getByPlaceholderText<HTMLTextAreaElement>("Ask for changes");
@@ -310,6 +318,18 @@ describe("the review run", () => {
     expect(box()).toBeNull();
     // Typed m and Enter were the comment's, not the run's.
     expect(page.home.got("merge_pr")).toEqual([]);
+  });
+
+  it("keeps a comment, and the keyboard in it, on an input method's Escape", async () => {
+    await open();
+    await page.click("Comment");
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+    await page.fill(box, "日本");
+    pickWord(box, "Escape");
+    await page.pass();
+    expect(screen.queryByRole("textbox")).toBe(box);
+    expect(box.value).toBe("日本");
+    expect(document.activeElement).toBe(box);
   });
 
   it("keeps a comment it couldn't send, and drops one with Escape", async () => {

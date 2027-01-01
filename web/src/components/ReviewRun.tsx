@@ -220,7 +220,7 @@ export function ReviewRun() {
                     if (e.key === "Enter" && !e.shiftKey && !composing(e)) {
                       e.preventDefault();
                       void send();
-                    } else if (e.key === "Escape") {
+                    } else if (e.key === "Escape" && !composing(e)) {
                       e.preventDefault();
                       setComment(null);
                     }

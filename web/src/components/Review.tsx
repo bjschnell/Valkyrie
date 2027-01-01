@@ -209,7 +209,7 @@ export function ReviewView({ id, host = HOME }: { id: number; host?: string }) {
                 e.preventDefault();
                 send(reply);
               }
-              if (e.key === "Escape") area.current?.blur();
+              if (e.key === "Escape" && !composing(e)) area.current?.blur();
             }}
           />
           <MicButton value={reply} onChange={setReply} />
