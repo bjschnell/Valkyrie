@@ -2338,9 +2338,11 @@ html.with-tabs .offline-banner {
 .catch-choice {
   padding: var(--space-15) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--raised);
   color: var(--fg);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
 }
 .catch-choice:disabled {
   opacity: 0.5;
@@ -2358,6 +2360,11 @@ html.with-tabs .offline-banner {
 .catch-mockup {
   max-height: 55vh;
   overflow-y: auto;
+}
+@media (max-width: 559px) {
+  .catch-mockup {
+    max-height: 38vh;
+  }
 }
 .catch-told {
   margin: 0;
