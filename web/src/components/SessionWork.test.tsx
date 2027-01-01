@@ -36,7 +36,7 @@ describe("the catch-up of a session that waits on you (#761)", () => {
     const { SessionWork } = await import("./SessionWork");
     const { UpNextContext } = await import("../lib/needing");
     await page.show(
-      <UpNextContext value={{ to, go }}>
+      <UpNextContext value={{ to, go, on: vi.fn() }}>
         <SessionWork session={1} host={setup.box ? "box" : ""} />
       </UpNextContext>,
     );

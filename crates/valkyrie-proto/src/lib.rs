@@ -58,7 +58,7 @@ pub use agent::{
     AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Stand, Step,
     StepAction,
 };
-pub use ask::{Ask, AskOf, AskShown};
+pub use ask::{AnswerOf, Ask, AskOf, AskShown};
 pub use backlog::{
     Feature, TreeRow, chain_after, feature_of, features, held_up, holding_up, merge_after,
     needs_order, start_first, tree_parent,
@@ -424,6 +424,10 @@ pub struct SessionInfo {
     /// client with the list open asks again when it moves. Additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<u32>,
+    /// It's at the merge guard's confirm (ADR-0015 §1), whose yes merges (backlog
+    /// #762). `None`: its daemon is too old to say. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_confirm: Option<bool>,
 }
 
 impl SessionInfo {
@@ -861,6 +865,12 @@ pub enum ClientMsg {
         accept: bool,
         #[serde(default)]
         comment: String,
+    },
+    /// Whether the agent has the answer just given (backlog #762), once that's known:
+    /// it can take a few seconds. Replies `Told`.
+    AnswerTold {
+        req: ReqId,
+        of: AnswerOf,
     },
     /// Where an image a step on an item kept is, by its stored name, on the
     /// daemon's machine. Replies `Text`, the path.
@@ -1871,6 +1881,13 @@ pub enum Reply {
         /// It had changed since it was read, so nothing was answered: as it is now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changed: Option<Box<AskShown>>,
+    },
+    /// Whether an agent has the user's answer.
+    Told {
+        heard: bool,
+        /// Where it hasn't: why, and when it will.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// What `ShipMerged` shipped (or, as a dry run, would ship), and each open item
     /// with a branch it kept, with why.

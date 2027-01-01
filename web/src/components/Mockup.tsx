@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { waitingMockups } from "../lib/mockup";
+import { HOME } from "../lib/fleet";
 import { age } from "../lib/time";
 import type { Item, StepProof, WorkStep } from "../proto";
-import { answerMockup, stepPicture, toast, useApp } from "../store";
+import { answerMockup, bootOn, stepPicture, toast, useApp } from "../store";
+import { useGoOn, useSettling } from "./goOn";
 import { useSteps } from "./WorkSteps";
 
 /** What should change, as it's typed: kept by item, so closing its card loses nothing. */
@@ -11,12 +13,24 @@ const asking = new Map<string, string>();
 /** How long a newer mockup is on screen before a tap meant for the last one counts. */
 const SETTLE = 1000;
 
+/** A mockup to answer: what's shown of it, and its buttons, as a row or one by one. */
+interface ToAnswer {
+  section: ReactNode;
+  dock: ReactNode;
+  primary: ReactNode;
+  second: ReactNode;
+}
+
 /**
  * A mockup waiting on you (#734), on its item's card: every picture and link since your
  * last answer, which one answer covers. `dock` takes the place of the card's own buttons
- * where it's read, the item being accepted first.
+ * where it's read, the item being accepted first. Approving it goes on to the next agent
+ * that needs you (#762). `session`: shown in that one's catch-up, and not on a card.
  */
-export function useMockup(item: Item, host: string): { section: ReactNode; dock: ReactNode } {
+export function useMockup(item: Item, host: string, session: number | null = null): ToAnswer {
+  const goOn = useGoOn();
+  const landing = useSettling();
+  const boot = useApp((s) => bootOn(s, host));
   const now = useApp((s) => s.now);
   const key = `${item.id}@${host}`;
   const closed = item.status === "shipped" || item.status === "dropped";
@@ -51,7 +65,7 @@ export function useMockup(item: Item, host: string): { section: ReactNode; dock:
     return () => clearTimeout(t);
   }, [step]);
 
-  if (!due || due.step === sent) return { section: null, dock: null };
+  if (!due || due.step === sent) return { section: null, dock: null, primary: null, second: null };
   const proof = waiting.flatMap((s) => s.proof ?? []);
   const images = proof.filter((p): p is Extract<StepProof, { is: "image" }> => p.is === "image");
   const looked = step > 0 && step === due.step && !settling && images.every((p) => pictures[p.name]);
@@ -60,11 +74,19 @@ export function useMockup(item: Item, host: string): { section: ReactNode; dock:
     const comment = approved ? "" : (text ?? "").trim();
     setBusy(true);
     try {
-      const note = await answerMockup(item.id, step, approved, comment, host);
+      await answerMockup(item.id, step, approved, comment, host);
       setSent(step);
       setText(null);
       navigator.vibrate?.(10);
-      toast([approved ? "Mockup approved." : "Asked for changes.", note].filter(Boolean).join(" "));
+      // Not waited for: the card is done once it's saved.
+      void goOn({
+        of: { is: "mockup", id: item.id },
+        host,
+        session,
+        not: host === HOME && item.boot === boot ? item.sessions : [],
+        said: approved ? `Approved the mockup for #${item.number}` : `Asked for changes to #${item.number}`,
+        stay: !approved,
+      });
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -99,28 +121,34 @@ export function useMockup(item: Item, host: string): { section: ReactNode; dock:
       )}
     </section>
   );
-  if (item.status !== "open") return { section, dock: null };
-  const dock =
+  if (item.status !== "open") return { section, dock: null, primary: null, second: null };
+  const second =
     text === null ? (
-      <div className="card-actions mockup-dock">
-        <button className="ghost" disabled={busy || !step} onClick={() => setText("")}>
-          Ask for changes
-        </button>
-        <button className="primary" disabled={busy || !looked} onClick={() => void answer(true)}>
-          Approve mockup
-        </button>
-      </div>
+      <button className="ghost" disabled={busy || !step} onClick={() => setText("")}>
+        Ask for changes
+      </button>
     ) : (
-      <div className="card-actions mockup-dock">
-        <button className="ghost" disabled={busy} onClick={() => setText(null)}>
-          Cancel
-        </button>
-        <button className="primary" disabled={busy || !step || !text.trim()} onClick={() => void answer(false)}>
-          Send to {due.by}
-        </button>
-      </div>
+      <button className="ghost" disabled={busy} onClick={() => setText(null)}>
+        Cancel
+      </button>
     );
-  return { section, dock };
+  const primary =
+    text === null ? (
+      <button className="primary" disabled={busy || landing || !looked} onClick={() => void answer(true)}>
+        {session === null ? "Approve mockup" : "Approve and go on"}
+      </button>
+    ) : (
+      <button className="primary" disabled={busy || !step || !text.trim()} onClick={() => void answer(false)}>
+        Send to {due.by}
+      </button>
+    );
+  const dock = (
+    <div className="card-actions mockup-dock">
+      {second}
+      {primary}
+    </div>
+  );
+  return { section, dock, primary, second };
 }
 
 /** One recorded mockup: its pictures as wide as the card, a phone's narrower. */

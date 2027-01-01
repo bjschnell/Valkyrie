@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { askAccepts, askKey, asksIn, askTitle } from "../lib/asks";
+import { askAccepts, askKey, askSaid, asksIn, askTitle } from "../lib/asks";
 import { base } from "../lib/backlog";
 import { body } from "../lib/docs";
 import { HOME } from "../lib/fleet";
@@ -8,6 +8,7 @@ import { age } from "../lib/time";
 import type { Ask, AskShown } from "../proto";
 import { answerAsk, itemsOn, movesOn, readAsk, toast, useApp } from "../store";
 import { Chevron } from "./icons";
+import { useGoOn, useSettling } from "./goOn";
 import { Changes, Parts } from "./Intent";
 import { Markdown } from "./Markdown";
 import { Pieces } from "./Refine";
@@ -49,6 +50,8 @@ function AskCard({ ask, name, of, host, folded, onDoc }: { ask: Ask; name: strin
   const [newer, setNewer] = useState(false);
   const [settling, setSettling] = useState(false);
   const [busy, setBusy] = useState(false);
+  const goOn = useGoOn();
+  const landing = useSettling();
   // The version answered, which goes at once: the push that takes it away may lag.
   const [answered, setAnswered] = useState<string | null>(null);
   const [note, setNoteNow] = useState(() => notes.get(name) ?? null);
@@ -99,7 +102,9 @@ function AskCard({ ask, name, of, host, folded, onDoc }: { ask: Ask; name: strin
       setAnswered(shown.ask.mark);
       setNote(null);
       navigator.vibrate?.(10);
-      toast([accept ? "Accepted." : "Not yet.", heard].filter(Boolean).join(" "));
+      const words = !accept && !!note?.trim();
+      if (ask.session == null) toast([accept ? "Accepted." : "Not yet.", heard].filter(Boolean).join(" "));
+      else void goOn({ of: { is: "ask", of: ask.of }, host, session: ask.session, said: askSaid(shown, accept), stay: words });
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -142,7 +147,7 @@ function AskCard({ ask, name, of, host, folded, onDoc }: { ask: Ask; name: strin
                   <button className="ghost" disabled={busy} onClick={() => setNote("")}>
                     Not yet
                   </button>
-                  <button className="primary" disabled={busy || settling || shown.ask.mark !== ask.mark} onClick={() => void send(true)}>
+                  <button className="primary" disabled={busy || landing || settling || shown.ask.mark !== ask.mark} onClick={() => void send(true)}>
                     {askAccepts(shown)}
                   </button>
                 </div>

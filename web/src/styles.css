@@ -2326,6 +2326,56 @@ html.with-tabs .offline-banner {
   color: var(--muted);
   font-size: var(--text-sm);
 }
+.catch-next .ghost:not(:first-child) {
+  margin-left: 0;
+}
+/* A prompt's other options (#762); a long one wraps inside its button. */
+.catch-next button {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+.catch-choice {
+  padding: var(--space-15) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--fg);
+}
+.catch-choice:disabled {
+  opacity: 0.5;
+}
+.catch-next .sent {
+  opacity: 1;
+}
+/* A prompt's whole question, which its buttons answer. */
+.catch-row .catch-full {
+  display: block;
+  max-height: 30vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.catch-mockup {
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.catch-told {
+  margin: 0;
+  padding-bottom: var(--space-2);
+  color: var(--state, var(--muted));
+  font-size: var(--text-sm);
+}
+/* What you answered on the page before this one. */
+.just-said {
+  margin: 0;
+  padding: var(--space-15) var(--space-4);
+  background: var(--raised);
+  color: var(--soft);
+  font-size: var(--text-sm);
+}
+.just-said:empty {
+  padding: 0;
+}
 @media (pointer: coarse) {
   .catch-next button {
     min-height: 44px;

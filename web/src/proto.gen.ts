@@ -36,6 +36,12 @@ hooked: boolean,
 resets_at?: number | null, };
 
 /**
+ * Which of the user's answers `AnswerTold` asks about (backlog #762).
+ */
+export type AnswerOf = { "is": "mockup", id: number, }
+  | { "is": "ask", of: AskOf, };
+
+/**
  * An ask waiting on the user.
  */
 export type Ask = { of: AskOf, 
@@ -256,6 +262,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "ask_user", req: number, of: AskOf, }
   | { "t": "read_ask", req: number, of: AskOf, }
   | { "t": "answer_ask", req: number, of: AskOf, mark: string, accept: boolean, comment: string, }
+  | { "t": "answer_told", req: number, of: AnswerOf, }
   | { "t": "step_image", req: number, id: number, name: string, }
   | { "t": "read_step_image", req: number, id: number, name: string, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
@@ -2555,6 +2562,11 @@ note?: string | null,
  * It had changed since it was read, so nothing was answered: as it is now.
  */
 changed?: AskShown | null, }
+  | { "t": "told", heard: boolean, 
+/**
+ * Where it hasn't: why, and when it will.
+ */
+note?: string | null, }
   | { "t": "shipped", shipped: Array<ShippedItem>, kept: Array<KeptItem>, }
   | { "t": "worktrees", 
 /**
@@ -3043,7 +3055,12 @@ stand?: Stand | null,
  * The newest picture shown in it since the daemon started (backlog #744): a
  * client with the list open asks again when it moves. Additive.
  */
-shown?: number | null, };
+shown?: number | null, 
+/**
+ * It's at the merge guard's confirm (ADR-0015 §1), whose yes merges (backlog
+ * #762). `None`: its daemon is too old to say. Additive.
+ */
+merge_confirm?: boolean | null, };
 
 /**
  * What a session is for.

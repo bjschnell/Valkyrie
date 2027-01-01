@@ -186,7 +186,8 @@ cut off says `stopped` and why. "Frees up" is what waits behind its item in the
 backlog. What isn't known is left out: there's no guessed summary here. Once
 you've replied and the agent is at work again it says `answered` and who is
 next, until you leave or the agent stops again; the web app has a button for
-that, and Skip before you answer. In the TUI it's `Alt-n` for both. There the
+that, and Skip before you answer. In the TUI it's `Alt-n` for both. In the web app
+a clear ask has its answers as buttons too ([more](phone.md)). In the TUI the
 catch-up has rows of its own, so the agent's screen is a little shorter while
 it's up. In a short pane it's only the item and what's asked.
 

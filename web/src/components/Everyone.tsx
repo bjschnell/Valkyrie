@@ -4,6 +4,7 @@ import { atWork, needing, onHome } from "../lib/needing";
 import { HASH } from "../lib/routes";
 import { useApp } from "../store";
 import { useAttention } from "./Attention";
+import { JustSaid } from "./goOn";
 import { MAC } from "./Terminal";
 
 /** Where an Alt+N run ends (#760): who you went past, what else waits, and who is at
@@ -20,6 +21,7 @@ export function Everyone({ shown, kept, alone }: { shown: number[]; kept: number
   const working = atWork(sessions);
   return (
     <div className="everyone">
+      <JustSaid />
       <h1 className="home-title">{waiting.length || home ? "That is everyone for now" : "Nothing needs you"}</h1>
       {past > 0 && (
         <p className="everyone-needs">

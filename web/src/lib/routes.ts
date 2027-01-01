@@ -45,6 +45,19 @@ export const HASH = {
   start: "#/start",
 } as const;
 
+/** The review run, starting at the pull request at `url` (#762). */
+export const runHash = (url: string): string => `${HASH.run}/${encodeURIComponent(url)}`;
+
+export function parseRunHash(hash: string): { pr?: string } | null {
+  if (hash === HASH.run) return {};
+  if (!hash.startsWith(`${HASH.run}/`)) return null;
+  try {
+    return { pr: decodeURIComponent(hash.slice(HASH.run.length + 1)) };
+  } catch {
+    return {};
+  }
+}
+
 /** Memory's shelves (#253), each a tab. `#/memory` is Decisions, as is `#/memory/decisions`. */
 export type MemoryShelf = "decisions" | "check-up" | "skills" | "policies" | "habits" | "lessons";
 

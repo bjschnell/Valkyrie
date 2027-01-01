@@ -2025,6 +2025,13 @@ impl Session {
         self.nothing_written(&self.state.locked())
     }
 
+    /// Whether something is seen to be written in the input box it rests at.
+    pub fn box_written(&self) -> bool {
+        let state = self.state.locked();
+        let rows = state.screen.snapshot().rows;
+        self.at_input_box(&state) && self.agent(&state).box_empty(&rows) == Some(false)
+    }
+
     fn nothing_written(&self, state: &State) -> bool {
         // What was typed just now may not be on the screen yet.
         let typed = now_ms().saturating_sub(self.last_input_ms.load(Ordering::Relaxed));
@@ -2853,6 +2860,7 @@ impl Session {
             started_by: state.started_by,
             stand: None,
             shown: state.shown,
+            merge_confirm: Some(state.guard.on_screen(state.tracker.status().state)),
         }
     }
 

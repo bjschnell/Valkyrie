@@ -1,18 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PrReview } from "../proto";
-import { ordinal, prLabel, runQueue, runSummary } from "../lib/reviewRun";
+import { from, ordinal, prLabel, runQueue, runSummary } from "../lib/reviewRun";
 import { composing } from "../lib/keys";
 import { HASH } from "../lib/routes";
+import { goBack, useOrigin } from "../lib/origin";
 import { usePageKeys } from "../lib/pageKeys";
 import { commentPr, mergePr, reviewPr, supervisorWatch, toast, useApp } from "../store";
 import { Back } from "./icons";
 import { Loading } from "./bits";
 import { CheckProofs } from "./CheckProof";
 import { FileCard, firstOpen } from "./Review";
-
-const leave = () => {
-  location.hash = HASH.inbox;
-};
 
 /**
  * The review run (backlog #365, doc 15 G4), opened from an Inbox `merge PR`
@@ -27,7 +24,13 @@ const leave = () => {
  * Keys: m merges, c comments, → skips, o opens it on GitHub, j and k pick a
  * file, Enter opens or closes it, Esc leaves.
  */
-export function ReviewRun() {
+export function ReviewRun({ first }: { first?: string }) {
+  // Opened from a session (#762), it goes back there.
+  const origin = useOrigin();
+  const leave = () => {
+    if (origin) goBack(origin);
+    else location.hash = HASH.inbox;
+  };
   const moves = useApp((s) => s.moves);
   // The queue as it was when the run began: a merge's push mustn't reshuffle it.
   const [queue, setQueue] = useState<string[] | null>(null);
@@ -48,7 +51,7 @@ export function ReviewRun() {
     supervisorWatch()
       .then((w) => w.prs)
       .catch(() => [])
-      .then((prs) => !gone && setQueue(runQueue(moves, prs)));
+      .then((prs) => !gone && setQueue(from(first, runQueue(moves, prs))));
     return () => {
       gone = true;
     };
@@ -151,7 +154,7 @@ export function ReviewRun() {
   return (
     <section className="review-run" aria-label="Review run">
       <header className="review-run-head">
-        <button className="icon-btn" aria-label="Back to Home" onClick={leave}>
+        <button className="icon-btn" aria-label={`Back to ${origin?.label ?? "Home"}`} onClick={leave}>
           <Back />
         </button>
         <span className="review-run-title">

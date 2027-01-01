@@ -17,6 +17,9 @@ export function runQueue(moves: Move[], prs: WatchedPr[]): string[] {
     .map(({ u }) => u);
 }
 
+/** `queue` from `first` on, then the rest. One that isn't merge-ready is read all the same. */
+export const from = (first: string | undefined, queue: string[]): string[] => (first ? [first, ...queue.filter((u) => u !== first)] : queue);
+
 /** `PR #12` from its URL, else the URL. */
 export function prLabel(url: string): string {
   const n = /\/pull\/(\d+)\/?$/.exec(url)?.[1];

@@ -2347,6 +2347,15 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 req,
                 registry.answer_ask(of, &mark, accept, &comment, peer).await,
             ),
+            ClientMsg::AnswerTold { req, of } => {
+                let (registry, out) = (Arc::clone(&registry), out.clone());
+                // Without holding up the connection, as for `Prompt`.
+                tokio::spawn(async move {
+                    let told = registry.answer_told(of).await;
+                    reply(&out, req, Ok(told)).await;
+                });
+                continue;
+            }
             ClientMsg::StepImage { req, id, name } => (req, registry.step_image(id, &name)),
             ClientMsg::ReadStepImage { req, id, name } => {
                 (req, pictures::read(registry.step_image(id, &name)).await)

@@ -54,10 +54,11 @@ describe("a mockup to approve", () => {
     expect(button("Approve mockup")!.disabled).toBe(false);
     expect(document.querySelector(".work-step")!.textContent).toContain("Mockupwaiting on you");
     page.home.answers.answer_step = { t: "item", item: item(9), note: "claude is being told." } as never;
+    page.home.answers.answer_told = { t: "told", heard: false, note: "No agent is on it now." } as never;
     await page.click("Approve mockup");
     expect(sent()).toMatchObject([{ id: 9, step: 1, approved: true, comment: "" }]);
     expect(section()).toBeNull();
-    expect(page.store.useApp.getState().toast?.text ?? document.body.textContent).toContain("claude is being told.");
+    expect(page.store.useApp.getState().toast?.text ?? document.body.textContent).toContain("Approved the mockup for #9. No agent is on it now.");
   });
 
   it("isn't approved unseen: a picture that won't load", async () => {

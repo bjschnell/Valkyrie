@@ -9,6 +9,7 @@ import { movedFrom } from "../lib/moves";
 import { MoveChatDialog } from "./MoveChat";
 import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
+import { oneTap } from "../lib/answers";
 import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
@@ -29,6 +30,7 @@ import { SessionDocs, type Reading } from "./SessionDocs";
 import { useShots } from "./SessionPictures";
 import { SessionDiff } from "./SessionDiff";
 import { BackTo } from "./BackTo";
+import { JustSaid } from "./goOn";
 import { SessionWork } from "./SessionWork";
 import { SessionAsks } from "./Asks";
 import { ReentryCard } from "./ReentryCard";
@@ -106,6 +108,10 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   // What they answer: the screen's own words, else the daemon's line for the wait.
   const onScreen = useMemo(() => openQuestion(screen), [screen]);
   const question = onScreen ?? (info?.status.state === "needs_input" ? info.status.summary : null);
+  // Answered in the catch-up (#762); the dock keeps the ones to write in, and every one
+  // where there's no catch-up.
+  const taken = useMemo(() => oneTap(exited ? undefined : info, choices), [info, exited, choices]);
+  const docked = useMemo(() => choices.filter((c) => !taken.includes(c)), [choices, taken]);
   const sent = useApp((s) => answeringLabel(s.answering[self], choices, info?.status.seq));
   const state = exited || info?.exited != null ? "exited" : (info?.status.state ?? "idle");
   const { look, word } = info && state !== "exited" ? standing(info) : { look: state, word: stateLabel(state) };
@@ -439,7 +445,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
 
       {moving && info && <MoveChatDialog chat={info} onClose={() => setMoving(false)} />}
 
-      <SessionWork key={self} session={id} host={host} />
+      <JustSaid />
+      <SessionWork key={self} session={id} host={host} prompt={{ options: taken, all: choices, question: taken.length && dock.choices ? question : null }} />
 
       {hasChat && (
         <div className="modes" role="tablist">
@@ -492,22 +499,23 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       {!exited && (dock.composer || dock.keybar || asking) && (
         <footer className="dock chat-dock" onFocus={wrote} onInput={wrote} onBlur={() => setWriting(false)}>
           {dock.composer && asks}
-          {asking && question && (
+          {asking && !taken.length && question && (
             <p className="dock-question" id="dock-question">
               {question}
             </p>
           )}
-          {asking && (
+          {asking && docked.length > 0 && (
             <div
               className={`choices dock-choices ${sent !== null ? "answering" : ""}`}
               role="group"
-              aria-labelledby={question ? "dock-question" : undefined}
+              aria-labelledby={question && !taken.length ? "dock-question" : undefined}
+              aria-label={taken.length ? "Answer in your own words" : undefined}
               aria-busy={sent !== null}
             >
-              {choices.map((c, i) => (
+              {docked.map((c, i) => (
                 <button
                   key={i}
-                  className={`choice ${choiceTone(c.label, i, info?.status.ask)} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
+                  className={`choice ${choiceTone(c.label, choices.indexOf(c), info?.status.ask)} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
                   disabled={sent !== null}
                   onClick={() => void answer(id, choices, c, host)}
                 >
