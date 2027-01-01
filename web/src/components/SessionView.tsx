@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
 import { fitText } from "../lib/fitText";
-import { adoptable, sessionWork } from "../lib/backlog";
+import { adoptable, sessionWork, shippedCheckout, shipWarnings } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
 import { goBack, leaveClosed, useOrigin } from "../lib/origin";
 import { movedFrom } from "../lib/moves";
@@ -13,7 +13,7 @@ import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
-import { adoptSession, answer, bootOn, findSession, itemsOn, sessionsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, tellHalfWritten, toast, useApp } from "../store";
+import { adoptSession, answer, bootOn, findSession, itemsOn, sessionsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, shipHere, tellHalfWritten, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { standing } from "../lib/stand";
 import { ConnectionPill, StateIcon } from "./bits";
@@ -716,7 +716,18 @@ function SessionMenu({
   onClose: () => void;
 }) {
   const origin = useOrigin();
-  const [confirm, setConfirm] = useState(false);
+  // The row that asks for a second tap.
+  const [sure, setSure] = useState<"ship" | "close" | null>(null);
+  const items = useApp((s) => itemsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
+  const info = useApp((s) => findSession(s, id, host));
+  const item = useMemo(() => sessionWork(items, boot, id).item, [items, boot, id]);
+  const shippable = item && item.status !== "shipped" && item.status !== "dropped" ? item : null;
+  // From the toast, which outlives this page: it only leaves the session if you're on it still.
+  const closeShipped = (at: string) =>
+    void closeOut(id, "close", host).then((ok) => {
+      if (ok && location.hash === at) leaveClosed(origin);
+    });
   return (
     <>
       <div className="scrim" onClick={onClose} />
@@ -759,19 +770,33 @@ function SessionMenu({
             Add to the backlog
           </button>
         )}
+        {shippable && (
+          <button
+            role="menuitem"
+            onClick={() => {
+              if (sure !== "ship") return setSure("ship");
+              const at = location.hash;
+              onClose();
+              void shipHere(shippable, host, () => closeShipped(at));
+            }}
+          >
+            {sure === "ship" ? [`Ship #${shippable.number}?`, ...shipWarnings(shippable, items, info ?? undefined), "Tap again"].join(" · ") : `Ship #${shippable.number}`}
+          </button>
+        )}
         <button
           role="menuitem"
           className="danger"
           onClick={() => {
-            if (!confirm) return setConfirm(true);
+            if (sure !== "close") return setSure("close");
             onClose();
             // With a close-out, its shipped items' clean worktrees go too (#362).
             const s = findSession(useApp.getState(), id, host);
-            void (s && offered(s.status.state, s.work) ? closeOut(id, "close", host) : kill(id, host));
+            const tidies = (s && offered(s.status.state, s.work)) || shippedCheckout(items, boot, id);
+            void (tidies ? closeOut(id, "close", host) : kill(id, host));
             leaveClosed(origin);
           }}
         >
-          {confirm ? `Close ${agent}? Tap again` : "Close"}
+          {sure === "close" ? `Close ${agent}? Tap again` : "Close"}
         </button>
       </div>
     </>

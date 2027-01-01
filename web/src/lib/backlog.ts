@@ -241,6 +241,27 @@ export function progress(item: Item, items: Item[]): [number, number] {
   return [all.filter((i) => i.status === "shipped" || i.status === "dropped").length, all.length];
 }
 
+/** What shipping `item` from its session leaves behind, for the confirm (#792): a pull
+ * request not seen merged (`info`'s checked work may know of a merge before the item
+ * does), pieces still open, an agent mid-turn. Mirrors `ship_warnings` in
+ * crates/valkyrie-proto/src/backlog.rs. */
+export function shipWarnings(item: Item, items: Item[], info?: SessionInfo): string[] {
+  const out: string[] = [];
+  if (item.pr && !item.pr_merged && info?.work?.stage !== "merged") {
+    const n = /\/pull\/(\d+)\/?$/.exec(item.pr)?.[1];
+    out.push(`${n ? `PR #${n}` : "the PR"} not seen merged`);
+  }
+  const [done, all] = progress(item, items);
+  if (all > done) out.push(`${all - done} piece${all - done === 1 ? "" : "s"} open`);
+  if (info?.status.state === "working") out.push("agent still working");
+  return out;
+}
+
+/** Whether closing `session` may take a worktree away: an item of its shipped and still
+ * has one (#792). Mirrors `shipped_checkout` in crates/valkyrie-proto/src/backlog.rs. */
+export const shippedCheckout = (items: Item[], boot: number, session: number): boolean =>
+  items.some((i) => i.status === "shipped" && i.checkout != null && i.boot === boot && (i.sessions ?? []).includes(session));
+
 /** What people call item `id`: its number in its repository, or `id` for one that's gone. */
 export const itemNo = (items: Item[], id: number): number => items.find((i) => i.id === id)?.number ?? id;
 

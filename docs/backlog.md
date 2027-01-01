@@ -42,7 +42,10 @@ agent works, waits on you or finishes; one with a pull request open waits in In
 review unless its agent needs you. What agents filed waits in a tray at the top:
 tick them and Keep or Drop. Tap a row for its card, then Edit (a panel beside the
 list on a desktop), or use `e` on the TUI's backlog page (`b`), or
-`valk todo edit`. A bug's brief tells the agent to reproduce it first; a feature's, to plan
+`valk todo edit`. You can ship an item from its session too: `Ship #N` in the session's
+⋯ menu, or `^\` then `X` twice in the TUI. It asks first, naming a pull request not seen
+merged or pieces still open; it never merges one. The session stays, with an offer to
+close it, and closing takes its worktree away if it's clean and merged. A bug's brief tells the agent to reproduce it first; a feature's, to plan
 and ask before writing code. Agents can add items too, as proposals you accept
 before anything can start them. An agent that fixes something along the way files
 and takes it in one go (`--take`), so its card follows the work; `ship --merged`
