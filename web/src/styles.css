@@ -6942,7 +6942,7 @@ html.with-tabs .page {
   inset: auto 0 0 0;
   z-index: 26;
   display: grid;
-  /* One equal column per tab, however many sections there are. */
+  /* One equal column per tab. */
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   padding: var(--space-15) var(--space-15) calc(env(safe-area-inset-bottom) + var(--space-15));
@@ -6977,18 +6977,17 @@ html.with-tabs .page {
 }
 
 .tab .nav-icon {
-  /* Seven sections leave a 390px phone 54px a tab (#575). */
-  width: min(48px, 100%);
+  width: 48px;
   height: 28px;
   border-radius: var(--radius-full);
   transition: background var(--dur-base) var(--ease-out);
 }
 
-.tab[aria-current="page"] {
+.tab[aria-current] {
   color: var(--fg);
 }
 
-.tab[aria-current="page"] .nav-icon {
+.tab[aria-current] .nav-icon {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   color: var(--accent);
 }
@@ -6998,16 +6997,38 @@ html.with-tabs .page {
   font-weight: var(--weight-medium);
 }
 
-/* On the narrowest phones equal columns leave Memory and History nearly touching
-   (#750): there a column is as wide as its label, and the room between them even. */
-@media (max-width: 359px) {
-  .tabbar {
-    grid-auto-columns: auto;
-  }
+/* More (#806): its menu opens above the bar, over a scrim that takes the tap outside. */
+.tab-more {
+  position: relative;
+  display: grid;
+}
 
-  .tab .nav-icon {
-    width: 34px;
-  }
+/* Under the bar's own buttons, over the page. */
+.tab-more .scrim {
+  z-index: -1;
+}
+
+.more-menu {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + var(--space-3));
+  margin: 0;
+  list-style: none;
+}
+
+.menu .more-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.more-item .nav-icon {
+  color: var(--muted);
+}
+
+.more-item[aria-current="page"],
+.more-item[aria-current="page"] .nav-icon {
+  color: var(--accent);
 }
 
 /* The toast clears the tab bar. */

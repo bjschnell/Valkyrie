@@ -91,8 +91,8 @@ describe("with nothing going", () => {
     expect(screen.getByRole("region", { name: "Ready in the backlog" })).toBeTruthy();
     await waiting([waits(1)]);
     expect(screen.queryByPlaceholderText("Start an agent…")).toBeNull();
-    await page.click("Settings");
-    expect(page.hash()).toBe("#/settings");
+    // Settings is in the tab bar's More (#806).
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
     // The + in the head; the empty list has one too.
     await press(screen.getAllByRole("button", { name: "New session" })[0]);
     expect(page.hash()).toBe("#/new");
