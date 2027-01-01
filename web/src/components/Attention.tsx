@@ -8,8 +8,9 @@
 // and their own card.
 import { useMemo, useState, type ReactNode } from "react";
 import { attention, bytes, entryLine, filedLine, holdingUp, memoryTitle, memoryWhy, moveDo, moveOpens, needsCount, onlySetAside, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
+import { askKey } from "../lib/asks";
 import { base, launchesOn } from "../lib/backlog";
-import { HOME } from "../lib/fleet";
+import { HOME, sessionHash } from "../lib/fleet";
 import { heldNote } from "../lib/quota";
 import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
 import { docHash, HASH, itemHash } from "../lib/routes";
@@ -72,6 +73,13 @@ export const isMove = (a: Attn): a is MoveAttn => a.kind === "move";
  * focused, the PR to merge, the plan doc, the item. */
 export function openMove(m: Move, host: string = HOME): void {
   const d = m.door;
+  // Where its agent asks, with the answer beside it (#745). With no session left, its
+  // own page has it.
+  if (m.ask?.session != null) {
+    useApp.setState({ askPicked: askKey(m.ask.of, host) });
+    location.hash = sessionHash(m.ask.session, host);
+    return;
+  }
   switch (d.to) {
     case "session":
       return openToReply(d.id, host);

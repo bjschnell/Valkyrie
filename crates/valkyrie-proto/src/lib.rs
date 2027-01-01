@@ -5,6 +5,7 @@
 //! `Exited`) carry none.
 
 pub mod agent;
+pub mod ask;
 pub mod backlog;
 pub mod bug_steps;
 pub mod chat;
@@ -56,6 +57,7 @@ pub use agent::{
     AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Stand, Step,
     StepAction,
 };
+pub use ask::{Ask, AskOf, AskShown};
 pub use backlog::{
     Feature, TreeRow, chain_after, feature_of, features, held_up, holding_up, merge_after,
     needs_order, start_first, tree_parent,
@@ -831,6 +833,30 @@ pub enum ClientMsg {
         id: u32,
         step: u32,
         approved: bool,
+        #[serde(default)]
+        comment: String,
+    },
+    /// Asks the user to accept something, from the agent's own session (backlog
+    /// #745). An item already accepted is asked about for its draft intent. Replies
+    /// `Text`.
+    AskUser {
+        req: ReqId,
+        of: AskOf,
+    },
+    /// What an ask would have accepted, to read before answering. The user only.
+    /// Replies `Ask`.
+    ReadAsk {
+        req: ReqId,
+        of: AskOf,
+    },
+    /// The user's answer to an ask: accepted, or not yet. Theirs only. `mark` is the
+    /// one that was on screen (`Ask::mark`): if it changed since, nothing is accepted
+    /// and the new one comes back. Replies `AskAnswered`.
+    AnswerAsk {
+        req: ReqId,
+        of: AskOf,
+        mark: String,
+        accept: bool,
         #[serde(default)]
         comment: String,
     },
@@ -1830,6 +1856,19 @@ pub enum Reply {
         /// Those done on a commit the item's branch isn't at any more.
         #[serde(default)]
         moved: Vec<u32>,
+    },
+    /// An ask and what it's about.
+    Ask {
+        shown: Box<AskShown>,
+    },
+    /// What came of an answer to an ask.
+    AskAnswered {
+        /// How its agent hears of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// It had changed since it was read, so nothing was answered: as it is now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed: Option<Box<AskShown>>,
     },
     /// What `ShipMerged` shipped (or, as a dry run, would ship), and each open item
     /// with a branch it kept, with why.

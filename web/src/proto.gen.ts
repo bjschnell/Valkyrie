@@ -36,9 +36,47 @@ hooked: boolean,
 resets_at?: number | null, };
 
 /**
+ * An ask waiting on the user.
+ */
+export type Ask = { of: AskOf, 
+/**
+ * The running session that asks, where it's shown.
+ */
+session?: number | null, by: string, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * Changes whenever what would be accepted does. An answer names the one that
+ * was on screen.
+ */
+mark: string, };
+
+/**
  * What a `NeedsInput` session is waiting for.
  */
 export type AskKind = "permission" | "question" | "input" | "screen" | "bell" | "unknown";
+
+/**
+ * What is to be accepted. Also what names an ask: there's one for each.
+ */
+export type AskOf = { "is": "item", id: number, }
+  | { "is": "intent", id: number, }
+  | { "is": "plan", id: number, };
+
+/**
+ * An ask with the thing itself, read together, so `ask.mark` is this text's.
+ */
+export type AskShown = { ask: Ask, 
+/**
+ * The item, or the one whose draft intent it is.
+ */
+item?: Item | null, 
+/**
+ * The proposed pieces a draft intent brings with it.
+ */
+pieces?: Array<Item>, doc?: Doc | null, };
 
 /**
  * Which sessions' corrections are read for decisions (DESIGN §6.3).
@@ -215,6 +253,9 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "record_step", req: number, id: number, step: NewStep, }
   | { "t": "item_steps", req: number, id: number, }
   | { "t": "answer_step", req: number, id: number, step: number, approved: boolean, comment: string, }
+  | { "t": "ask_user", req: number, of: AskOf, }
+  | { "t": "read_ask", req: number, of: AskOf, }
+  | { "t": "answer_ask", req: number, of: AskOf, mark: string, accept: boolean, comment: string, }
   | { "t": "step_image", req: number, id: number, name: string, }
   | { "t": "read_step_image", req: number, id: number, name: string, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
@@ -1169,6 +1210,7 @@ blocked_by?: Array<number> | null,
  */
 parent?: number | null, }
   | { "do": "status", status: ItemStatus, }
+  | { "do": "accept", mark: string, }
   | { "do": "return" }
   | { "do": "mine", on: boolean, }
   | { "do": "reviews", on: boolean, }
@@ -1775,7 +1817,12 @@ since_ms?: number | null,
 /**
  * How many unfinished items wait behind it (`held_up`).
  */
-holds?: number, };
+holds?: number, 
+/**
+ * Something to accept (backlog #745): it's read and answered there, never from
+ * the row alone.
+ */
+ask?: Ask | null, };
 
 /**
  * What kind of move is on you (doc 14 §4).
@@ -2498,6 +2545,16 @@ next_at?: number | null, on: boolean, }
  * Those done on a commit the item's branch isn't at any more.
  */
 moved: Array<number>, }
+  | { "t": "ask", shown: AskShown, }
+  | { "t": "ask_answered", 
+/**
+ * How its agent hears of it.
+ */
+note?: string | null, 
+/**
+ * It had changed since it was read, so nothing was answered: as it is now.
+ */
+changed?: AskShown | null, }
   | { "t": "shipped", shipped: Array<ShippedItem>, kept: Array<KeptItem>, }
   | { "t": "worktrees", 
 /**

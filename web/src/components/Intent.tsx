@@ -153,7 +153,7 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
 }
 
 /** What a change adds, rewords and drops (#746), a line each. */
-function Changes({ change }: { change: Intent }) {
+export function Changes({ change }: { change: Intent }) {
   const kept = checksKept(change);
   return (
     <dl>
@@ -184,7 +184,8 @@ function Changes({ change }: { change: Intent }) {
   );
 }
 
-function Parts({ intent }: { intent: Intent }) {
+/** An intent's parts, each under its name. */
+export function Parts({ intent }: { intent: Intent }) {
   const list = (l?: string[]) => (l?.length ? <ul>{l.map((x) => <li key={x}>{x}</li>)}</ul> : null);
   const parts: [string, ReactNode][] = [
     ["Why", intent.why],

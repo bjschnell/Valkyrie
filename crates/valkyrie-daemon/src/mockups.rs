@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use valkyrie_context::{intent, mockups};
-use valkyrie_proto::{Item, PromptSent};
+use valkyrie_proto::{AskOf, Item, PromptSent};
 
 const EVERY: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 2 });
 
@@ -22,6 +22,8 @@ const EVERY: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 2 });
 pub(crate) enum About {
     Mockup,
     Intent,
+    /// What it asked the user to accept (#745); its `u32` is an id of that kind.
+    Ask(AskOf),
 }
 
 impl About {
@@ -30,6 +32,7 @@ impl About {
         match self {
             Self::Mockup => mockups::told(item),
             Self::Intent => intent::told(item),
+            Self::Ask(_) => None,
         }
     }
 }
@@ -44,6 +47,21 @@ pub(crate) struct Typing {
 }
 
 pub(crate) type Book = Mutex<HashMap<(About, u32), Typing>>;
+
+/// An answer nobody heard yet: what it's about, who to tell, and what.
+struct Due {
+    about: About,
+    /// The item it's on; `None` for an ask, which `About` names.
+    item: Option<Item>,
+    to: Option<Arc<Session>>,
+    text: String,
+}
+
+impl Due {
+    fn key(&self) -> (About, u32) {
+        (self.about, self.item.as_ref().map_or(0, |i| i.id))
+    }
+}
 
 fn step_of(item: &Item) -> Option<u32> {
     Some(item.steps.as_ref()?.mockup.as_ref()?.step)
@@ -95,50 +113,81 @@ impl Registry {
     }
 
     /// The answers nobody heard yet.
-    fn unheard(&self) -> Vec<(About, Item, String)> {
-        let items = self.items.borrow();
+    fn unheard(&self) -> Vec<Due> {
+        let items = Arc::clone(&self.items.borrow());
         let of = |i: &Item| {
-            let said = |a: About| Some((a, i.clone(), a.told(i)?));
+            let said = |about: About| {
+                Some(Due {
+                    text: about.told(i)?,
+                    to: self.answer_session(about, i),
+                    item: Some(i.clone()),
+                    about,
+                })
+            };
             [About::Mockup, About::Intent]
                 .into_iter()
                 .filter_map(said)
                 .collect::<Vec<_>>()
         };
-        items.iter().flat_map(of).collect()
+        let mut due: Vec<Due> = items.iter().flat_map(of).collect();
+        let asks = self.asks_unheard().into_iter();
+        due.extend(asks.map(|(of, to, text)| Due {
+            about: About::Ask(of),
+            item: None,
+            to,
+            text,
+        }));
+        due
+    }
+
+    fn heard(&self, due: &Due) {
+        match (due.about, &due.item) {
+            (About::Ask(of), _) => self.ask_heard(of),
+            (about, Some(item)) => self.answer_heard(about, item),
+            (_, None) => {}
+        }
     }
 
     /// How the agent will hear the answer just given, for the user.
     pub(crate) fn answer_note(&self, about: About, item: &Item) -> Option<String> {
         about.told(item)?;
-        let Some(session) = self.answer_session(about, item) else {
-            return Some("No agent is on it now: the next one starts with your answer.".into());
+        Some(match self.answer_session(about, item) {
+            Some(session) => self.told_when(Some(&session)),
+            None => "No agent is on it now: the next one starts with your answer.".into(),
+        })
+    }
+
+    /// When `session`'s agent hears an answer.
+    pub(crate) fn told_when(&self, session: Option<&Session>) -> String {
+        let Some(session) = session else {
+            return "Its session has ended: it hears if it's resumed.".into();
         };
         let agent = session.agent_behind().unwrap_or_else(|| "The agent".into());
-        Some(if session.box_empty() {
+        if session.box_empty() {
             format!("{agent} is being told.")
         } else if session.resting() {
             format!("{agent} hears it with the next message you send it.")
         } else {
             format!("{agent} hears it when it next stops.")
-        })
+        }
     }
 
     /// The answers `session`'s agent is told with the prompt it was just sent.
     pub(crate) fn answers_for(&self, session: &Session) -> Vec<String> {
         let mut said = Vec::new();
-        for (about, item, text) in self.unheard() {
-            let to = self.answer_session(about, &item).map(|s| s.info().id);
+        for due in self.unheard() {
+            let to = due.to.as_ref().map(|s| s.info().id);
             // One typed in is the prompt itself.
             let typed = {
                 let book = self.mockups.locked();
-                book.get(&(about, item.id))
-                    .is_some_and(|t| t.typed.is_some() && t.text == text)
+                book.get(&due.key())
+                    .is_some_and(|t| t.typed.is_some() && t.text == due.text)
             };
             if to != Some(session.info().id) || typed {
                 continue;
             }
-            said.push(text);
-            self.answer_heard(about, &item);
+            self.heard(&due);
+            said.push(due.text);
         }
         said
     }
@@ -153,7 +202,7 @@ impl Registry {
         let noted = match (about, step_of(item)) {
             (About::Intent, _) => backlog.change_heard(item.id),
             (About::Mockup, Some(step)) => backlog.answer_heard(item.id, step, now_secs()),
-            (About::Mockup, None) => return,
+            (About::Mockup, None) | (About::Ask(_), _) => return,
         };
         drop(backlog);
         match noted {
@@ -164,17 +213,19 @@ impl Registry {
 
     /// Types each answer nobody heard into its agent, where that's safe.
     pub(crate) fn tell_answers(&self) {
-        for (about, item, text) in self.unheard() {
-            let Some(session) = self.answer_session(about, &item) else {
+        for due in self.unheard() {
+            // An ask's session may be one its agent left for a shell.
+            let agent = |s: &&Arc<Session>| s.agent_behind().is_some() && s.runs_agent();
+            let Some(session) = due.to.as_ref().filter(agent) else {
                 continue;
             };
-            let key = (about, item.id);
+            let (key, text) = (due.key(), due.text.clone());
             let mut book = self.mockups.locked();
             if let Some(t) = book.get_mut(&key).filter(|t| t.text == text) {
                 match t.typed.as_ref().map(|typed| session.went(typed)) {
                     Some(Some(PromptSent::Began)) => {
                         drop(book);
-                        self.answer_heard(about, &item);
+                        self.heard(&due);
                     }
                     Some(Some(_)) => t.typed = None,
                     Some(None) | None => {}
@@ -184,7 +235,7 @@ impl Registry {
             if let Some(typed) = session.prompt_if_empty(&text) {
                 let typed = Some(typed);
                 book.insert(key, Typing { text, typed });
-                tracing::info!(id = item.id, ?about, "typed an answer in");
+                tracing::info!(id = key.1, about = ?key.0, "typed an answer in");
             }
         }
     }

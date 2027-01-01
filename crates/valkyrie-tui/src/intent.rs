@@ -203,6 +203,21 @@ fn change_lines(item: &Item, change: &Intent, now: u64, t: &Theme, out: &mut Vec
     out.push(Line::from(
         format!(" {how} · I edits it · D discards it").fg(t.muted),
     ));
+    edit_lines(change, t, out);
+}
+
+/// `item`'s draft or change alone, to read before accepting it (`asks`).
+pub(crate) fn draft_lines(item: &Item, t: &Theme) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    match (item.intent_change(), &item.intent_draft) {
+        (Some(change), _) => edit_lines(change, t, &mut out),
+        (None, Some(draft)) => parts(draft, t, &mut out),
+        (None, None) => {}
+    }
+    out
+}
+
+fn edit_lines(change: &Intent, t: &Theme, out: &mut Vec<Line<'static>>) {
     for (part, edits) in change.edits_by_part() {
         out.push(Line::from(format!(" {}", part.name()).fg(t.muted)));
         for e in edits {

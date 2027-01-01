@@ -240,6 +240,10 @@ pub struct Move {
     /// How many unfinished items wait behind it (`held_up`).
     #[serde(default, skip_serializing_if = "crate::backlog::is_zero")]
     pub holds: u32,
+    /// Something to accept (backlog #745): it's read and answered there, never from
+    /// the row alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<crate::Ask>>,
 }
 
 impl Move {

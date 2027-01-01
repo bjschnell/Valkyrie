@@ -2,6 +2,7 @@
 //! protocol over a unix socket.
 
 mod activity;
+mod asks;
 mod backlog;
 mod branches;
 mod chain;
@@ -445,6 +446,9 @@ struct Registry {
     /// The answers to mockups and intent changes typed into an agent, until they're
     /// heard (#734, #746).
     mockups: mockups::Book,
+    /// What agents asked the user to accept (#745). Never locked with the backlog or
+    /// the docs held.
+    asks: Mutex<valkyrie_context::asks::Asks>,
     /// The review of each piece's pull request (#571).
     piece_reviews: Mutex<piece_review::Book>,
     refines: refine::Refines,
@@ -737,6 +741,7 @@ impl Registry {
         valkyrie_context::refine::add(&mut moves, &items, &running, self.boot);
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         valkyrie_context::mockups::add(&mut moves, &items, &running);
+        self.add_asks(&mut moves, &items, &running);
         valkyrie_context::moves::rank(&mut moves, &items, |key| {
             let on = running.iter().find(|r| r.key == key)?.item.as_ref()?;
             items.iter().find(|i| i.id == on.id)
@@ -1071,6 +1076,11 @@ fn new_registry(
         ))),
         dispatch_kick: Notify::new(),
         mockups: Mutex::default(),
+        asks: Mutex::new(asks::load(restore::per_daemon(
+            state_dir,
+            &own_socket,
+            "asks",
+        ))),
         orchestrators: Mutex::new(orchestrate::Book::load(restore::per_daemon(
             state_dir,
             &own_socket,
@@ -2322,6 +2332,18 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             } => (
                 req,
                 registry.answer_step(id, step, approved, &comment, peer),
+            ),
+            ClientMsg::AskUser { req, of } => (req, registry.ask_user(of, peer)),
+            ClientMsg::ReadAsk { req, of } => (req, registry.read_ask(of, peer)),
+            ClientMsg::AnswerAsk {
+                req,
+                of,
+                mark,
+                accept,
+                comment,
+            } => (
+                req,
+                registry.answer_ask(of, &mark, accept, &comment, peer).await,
             ),
             ClientMsg::StepImage { req, id, name } => (req, registry.step_image(id, &name)),
             ClientMsg::ReadStepImage { req, id, name } => {

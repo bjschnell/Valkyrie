@@ -47,7 +47,9 @@ fn how_to_propose(valk: &str) -> String {
          they'd check it), propose those lines with `{valk} todo intent N --add \"<line>\"`, \
          `--reword \"<line>\" \"<new>\"` or `--drop \"<line>\"`, and build what's agreed until \
          they accept; a remark that changes none of that needs no asking. Never ship, accept or \
-         merge on your own: those are the user's.\n\nYou run in a Valkyrie tab: `{valk} \
+         merge on your own: those are the user's. To get one accepted, \
+         `{valk} todo ask N` or `{valk} doc ask N` (a plan) asks them in this session; not for \
+         finds you only filed.\n\nYou run in a Valkyrie tab: `{valk} \
          pane` splits it and runs, reads and waits on commands in the other panes \
          (`{valk} pane --help`); `{valk} status \"tests 41/50\"` shows progress on it. \
          End a turn that did work (changed files, opened or updated a pull request, or \

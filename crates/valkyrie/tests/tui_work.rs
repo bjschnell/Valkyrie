@@ -408,3 +408,46 @@ fn homes_own_keys_open_the_backlog_jobs_digest_and_a_shell() {
     t.press(ESC, &["Home · "]);
     t.press("n", &["5 app"]);
 }
+
+/// An agent tries to start what isn't accepted: it's read and accepted in its session,
+/// with your own key (backlog #745).
+#[test]
+fn what_an_agent_asks_for_is_accepted_where_it_asks() {
+    let t = Tui::open("asks", (120, 34), |s: &Setup| {
+        let said = s.dir.join("said");
+        s.program(
+            "asker/claude",
+            &format!(
+                "{}{BIN} todo add 'Sort orders' --body 'By customer too.'\n\
+                 {BIN} todo launch 1 2> {said}\n{BIN} todo accept 1 2>> {said}\n\
+                 echo 'asker here'\nexec cat\n",
+                listed(),
+                said = said.display()
+            ),
+        );
+        let program = s.dir.join("bin/asker/claude");
+        s.valk(&["new", "--name", "asker", "--", program.to_str().unwrap()]);
+        comes(|| s.valk(&["dump", "1"]), |d| d.contains("asker here"));
+        let said = std::fs::read_to_string(said).unwrap();
+        assert!(said.contains("the user is being asked to"), "{said}");
+        assert!(said.contains("is for the user, not claude"), "{said}");
+    });
+    t.sees(&["accept #1", "Sort orders"]);
+    t.press(
+        "\x1b1",
+        &["asker here", "■ accept #1 Sort orders", "a read it"],
+    );
+    t.press(
+        "\x1ca",
+        &[
+            "Item to accept",
+            "By customer too.",
+            "a accept item d not yet",
+        ],
+    );
+    t.leaves("a", &["Item to accept", "■ accept #1"]);
+    comes(
+        || t.on.valk(&["todo", "show", "1"]),
+        |s| s.contains("open") && !s.contains("proposed"),
+    );
+}

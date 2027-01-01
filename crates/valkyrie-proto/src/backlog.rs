@@ -926,6 +926,9 @@ pub enum ItemChange {
     /// Ships, drops or reopens it. Shipping also takes away a worktree its launch
     /// made, when nothing is left in it.
     Status { status: ItemStatus },
+    /// Accepts a proposed item as it was read (backlog #745): refused if `mark`
+    /// (`Ask::mark`) isn't its own any more. The user only.
+    Accept { mark: String },
     /// Puts a started item back in the backlog (protocol 28): the user only. The
     /// daemon stops every live session on it and the item forgets them, so it
     /// reads as not started; its branch and checkout stay for the next launch.

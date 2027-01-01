@@ -6,6 +6,7 @@
 // (Disk, Failed, Decide, Filed). A turn that ended with nothing on you isn't
 // listed. A job's failed run waits as a record until its report is opened or a
 // later run ends (#527).
+import { askReads } from "./asks";
 import { isMockup } from "./mockup";
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
@@ -239,6 +240,8 @@ const named = (text: string): number | null => {
 };
 
 export function moveDo(m: Move): MoveDo | null {
+  // Read first: it's accepted there (#745).
+  if (m.ask) return null;
   const d: Door = m.door;
   if (m.kind === "approve" && d.to === "doc") return { label: "Approve", to: "approve", doc: d.id };
   if (m.kind === "ship" && d.to === "item") return { label: "Ship", to: "ship", item: d.id, number: named(m.text) };
@@ -249,6 +252,7 @@ export function moveDo(m: Move): MoveDo | null {
 /** What tapping a move's row opens, as its button says it. The review run is
  * home's PRs only, so another host's merge opens the PR itself. */
 export function moveOpens(m: Move, host: string = HOME): string {
+  if (m.ask) return askReads(m.ask.of);
   switch (m.door.to) {
     case "pr":
       return m.kind === "merge" && host === HOME ? "Review run" : "Open PR";

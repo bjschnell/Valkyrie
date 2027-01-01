@@ -30,6 +30,7 @@ import { useShots } from "./SessionPictures";
 import { SessionDiff } from "./SessionDiff";
 import { BackTo } from "./BackTo";
 import { SessionWork } from "./SessionWork";
+import { SessionAsks } from "./Asks";
 import { ReentryCard } from "./ReentryCard";
 import { Slot } from "../lib/slot";
 
@@ -251,6 +252,12 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const dock = sessionDock(mode, desktop, !mouse);
   // The answer panel is under the chat, saying what it waits for.
   const asking = !exited && dock.choices && choices.length > 0;
+  // What its agent asks you to accept folds to a line while you write (#745); a phone's
+  // keyboard leaves no room for both, so there it does as soon as the box has it.
+  const [writing, setWriting] = useState(false);
+  useEffect(() => setWriting(false), [self, mode]);
+  const wrote = (e: { target: EventTarget }) => setWriting(e.target === composer.current && (!mouse || !!composer.current?.value));
+  const asks = <SessionAsks id={id} host={host} folded={writing || asking || keyboard} onDoc={(key) => setPane({ reading: { doc: key } })} />;
   // The chat, a window gone narrow or a program gone: it starts again with a
   // click, never by itself. It does follow you to another session's terminal
   // (Alt-J), where a click on the list has already given it back.
@@ -470,6 +477,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
           {/* Over the top of the screen, never pushing it down: a session
               sized to its pane would be resized just to show it. */}
           <ReentryCard key={self} id={id} host={host} />
+          {/* The terminal has the whole pane: over it too, for the same reason. */}
+          {live && !dock.composer && <div className="asks-over">{asks}</div>}
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>
@@ -481,7 +490,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       )}
 
       {!exited && (dock.composer || dock.keybar || asking) && (
-        <footer className="dock chat-dock">
+        <footer className="dock chat-dock" onFocus={wrote} onInput={wrote} onBlur={() => setWriting(false)}>
+          {dock.composer && asks}
           {asking && question && (
             <p className="dock-question" id="dock-question">
               {question}

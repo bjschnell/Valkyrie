@@ -1677,6 +1677,46 @@ impl Client {
         }
     }
 
+    /// Asks the user to accept something, for the agent in this session.
+    pub async fn ask_user(&self, of: crate::AskOf) -> Result<String> {
+        match self.request(|req| ClientMsg::AskUser { req, of }).await? {
+            Reply::Text { text } => Ok(text),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// What an ask would have accepted.
+    pub async fn read_ask(&self, of: crate::AskOf) -> Result<crate::AskShown> {
+        match self.request(|req| ClientMsg::ReadAsk { req, of }).await? {
+            Reply::Ask { shown } => Ok(*shown),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// The user's answer to the ask they read as `mark`: how its agent hears of it,
+    /// or the ask as it is now, where that changed and so nothing was answered.
+    pub async fn answer_ask(
+        &self,
+        of: crate::AskOf,
+        mark: String,
+        accept: bool,
+        comment: String,
+    ) -> Result<(Option<String>, Option<Box<crate::AskShown>>)> {
+        match self
+            .request(|req| ClientMsg::AnswerAsk {
+                req,
+                of,
+                mark,
+                accept,
+                comment,
+            })
+            .await?
+        {
+            Reply::AskAnswered { note, changed } => Ok((note, changed)),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// The path of an image a step on an item kept, on the daemon's machine.
     pub async fn step_image(&self, id: u32, name: String) -> Result<std::path::PathBuf> {
         match self

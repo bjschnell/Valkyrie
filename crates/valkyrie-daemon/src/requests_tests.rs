@@ -23,7 +23,7 @@ use tokio::task::AbortHandle;
 use valkyrie_proto::client::{Client, Pushes};
 use valkyrie_proto::codec::{read_frame, write_frame};
 use valkyrie_proto::{
-    AgentState, AutoMode, ChatMoveTo, ClientBuild, CloseAct, DecisionKind, DecisionStatus,
+    AgentState, AskOf, AutoMode, ChatMoveTo, ClientBuild, CloseAct, DecisionKind, DecisionStatus,
     DigestGroup, DocKind, Item, ItemChange, ItemKind, ItemStatus, Job, JobAction, JobEnv, JobRun,
     NewDecision, NewDoc, NewItem, PromptSent, Quota, Reply, RepoEdit, ReviewAction, ScrollAnchor,
     SessionId, Side, Size, SpawnSpec, StepAction, TermColors, Wrap,
@@ -877,6 +877,7 @@ async fn backlog(w: &World, repo: &Path) {
     assert!(c.item_facts(filed.id).await.unwrap().is_none());
     refused(c.item_facts(77).await, "77");
     steps(w, &c, filed.id).await;
+    asks(w, &c, repo).await;
     let (shipped, kept) = c.ship_merged(true, None).await.unwrap();
     assert!(shipped.is_empty() && kept.is_empty(), "no branches yet");
 
@@ -961,6 +962,28 @@ async fn steps(w: &World, c: &Client, id: u32) {
         c.step_image(id, "steps.jsonl".into()).await,
         "no image steps.jsonl",
     );
+}
+
+/// An agent asks from its session, and only the user reads or answers it (#745).
+async fn asks(w: &World, c: &Client, repo: &Path) {
+    let s = w.start("asker", repo, "sleep 60").await;
+    w.as_caller(Some("claude"), Some(s.clone()));
+    let id = c.add_item(item("asked about", repo)).await.unwrap().id;
+    let of = AskOf::Item { id };
+    c.ask_user(of).await.unwrap();
+    users_only(c.read_ask(of).await);
+    users_only(c.answer_ask(of, "m".into(), true, String::new()).await);
+    w.as_user();
+    refused(c.ask_user(of).await, "accept it yourself");
+    let read = c.read_ask(of).await.unwrap();
+    assert_eq!(read.ask.session, Some(s.info().id));
+    let stale = c.answer_ask(of, "old".into(), true, String::new());
+    let (note, now) = stale.await.unwrap();
+    assert_eq!((note, now.unwrap().ask.mark), (None, read.ask.mark.clone()));
+    let yes = c.answer_ask(of, read.ask.mark, true, String::new());
+    assert!(yes.await.unwrap().1.is_none());
+    s.kill();
+    c.delete_item(id).await.unwrap();
 }
 
 async fn launches(w: &World, repo: &Path) {

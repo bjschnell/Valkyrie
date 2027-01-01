@@ -27,6 +27,7 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             last_ms: m.at * 1000,
             since_ms: None,
             holds: 0,
+            ask: None,
         })
     };
     items.iter().filter_map(row).collect()
@@ -336,6 +337,7 @@ mod tests {
         let says = |text: &str, from: &str| Move {
             since_ms: None,
             holds: 0,
+            ask: None,
             kind: MoveKind::Other,
             text: text.into(),
             what: String::new(),

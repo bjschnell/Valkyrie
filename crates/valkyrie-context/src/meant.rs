@@ -20,12 +20,12 @@ pub fn waiting(items: &[Item], now: u64) -> Vec<Move> {
             door: Door::Item { id: i.id },
             sessions: Vec::new(),
             from: Vec::new(),
-            sessions: Vec::new(),
             marks: Vec::new(),
             last_ms: asked * 1000,
             since_ms: None,
             holds: 0,
             quiet: true,
+            ask: None,
         })
     };
     items.iter().filter_map(row).collect()
