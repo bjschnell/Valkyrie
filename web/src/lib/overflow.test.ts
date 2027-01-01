@@ -45,3 +45,14 @@ describe("the backlog's lane switcher on a 320px phone (#780)", () => {
     expect(rule(".lane-switch .seg-item")).toMatch(/padding-inline:\s*var\(--space-1\)/);
   });
 });
+
+describe("the supervisor's step buttons on a 320px phone (#795)", () => {
+  // Their labels were held on one line: "Ask its agent to merge the base in" ran
+  // past its card's edge and was cut off. A row that wraps gives a long button a
+  // line to itself, and its label wraps there when even that is too narrow.
+  // Nothing is laid out here, so this checks the rules that let both happen.
+  it("lets a label wrap inside the card", () => {
+    expect(rule(".step-actions")).toMatch(/flex-wrap:\s*wrap/);
+    expect(rule(".step-actions button") ?? "").not.toMatch(/white-space:\s*nowrap/);
+  });
+});
