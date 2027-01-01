@@ -96,15 +96,16 @@ export const acceptTag = (item: Item, word: string) => item.status === "proposed
 export type CardAction = "accept" | "open" | "launch" | "folder";
 
 /** What an open card offers, in order, the last one primary: Accept for an agent's own
- * filed work (even while its session runs), Open for a live session, and Launch (or
- * Pick a folder) when nothing holds it or only takes do. */
+ * filed work (even while its session runs), Launch (or Pick a folder) when nothing
+ * holds it or only takes do, and Open for a live session. Launch on a taken item starts
+ * a second agent, so Open is the primary there (#785). */
 export function cardActions(item: Item, sessions: SessionInfo[], boot: number): CardAction[] {
   const live = liveSession(item, sessions, boot);
+  const filed = agentFiled(item);
   const out: CardAction[] = [];
-  if (agentFiled(item)) out.push("accept");
+  if (filed) out.push("accept");
+  if (!filed && (!live || takenOnly(item, sessions, boot))) out.push(item.project ? "launch" : "folder");
   if (live) out.push("open");
-  if (agentFiled(item) || (live && !takenOnly(item, sessions, boot))) return out;
-  out.push(item.project ? "launch" : "folder");
   return out;
 }
 

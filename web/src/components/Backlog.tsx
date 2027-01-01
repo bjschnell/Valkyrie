@@ -805,7 +805,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
   const chain = [says, held].filter(Boolean).join(" · ") || null;
   // A piece proposed with its item's draft: answered there, all of them at once.
   const settledBy = draftParent(item, items);
-  // Accept, Open, Launch: Launch beside Open while only takes are live (it hands
+  // Accept, Launch, Open: Launch beside Open while only takes are live (it hands
   // the item over), Accept beside it for an agent's own filed work.
   const actions = cardActions(item, sessions, boot);
   const pr = prLink(item.pr ?? undefined);
