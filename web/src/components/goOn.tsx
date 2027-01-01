@@ -30,9 +30,10 @@ export function useGoOn(): (a: Answered) => Promise<void> {
   const { on } = useContext(UpNextContext);
   return async ({ of, host, session, not = [], said, stay = false }) => {
     const from = location.hash;
+    const telling = `${said}. Telling its agent…`;
     const key = session === null ? null : sessionKey(session, host);
     if (key) useApp.setState({ telling: { key }, replied: { key, at: Date.now() } });
-    else toast(`${said}. Telling its agent…`);
+    else toast(telling);
     const why = await answerTold(of, host);
     const here = location.hash === from;
     if (key && useApp.getState().telling?.key === key) useApp.setState({ telling: why ? { key, why: `Saved. ${why}` } : null });
@@ -42,7 +43,11 @@ export function useGoOn(): (a: Answered) => Promise<void> {
     }
     await (host === HOME ? refresh() : refreshHost(host));
     if (stay || location.hash !== from) toast(`${said}.`);
-    else on(`${said}.`, not);
+    else {
+      // It would lie over the next page, which says what you answered itself.
+      if (useApp.getState().toast?.text === telling) useApp.setState({ toast: null });
+      on(`${said}.`, not);
+    }
   };
 }
 

@@ -234,6 +234,7 @@ describe("a mockup", () => {
     await settle();
     expect(page.hash()).toBe("#/s/2");
     expect(said()).toBe("Approved the mockup for #31.");
+    expect(page.toast()).toBeUndefined();
   });
 
   it("approved on its card stays there when its agent didn't hear", async () => {
