@@ -111,7 +111,7 @@ impl Facts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub id: u32,
-    /// When it was written (ms).
+    /// When an agent last wrote or revised it (ms).
     pub at_ms: u64,
     /// A comment on it approves it ("lgtm", "go", "sounds good").
     pub approved: bool,
@@ -285,8 +285,8 @@ fn read(facts: &Facts, item: Option<&Item>, plans: &[Plan]) -> Read {
         r.side = Some(WorkSide::Stalled);
         r.said = Some(format!("stalled: {short}"));
     }
-    // A plan waiting on the user, written since their last prompt: one they
-    // answered in the chat isn't waiting.
+    // A plan waiting on the user, written or revised since their last prompt: one
+    // they answered in the chat isn't waiting.
     if r.stage.is_none()
         && r.side.is_none()
         && let Some(plan) = plans
