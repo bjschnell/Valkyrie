@@ -40,8 +40,7 @@ describe("the sections", () => {
     page = await openPage();
     const { TabBar } = await import("./Nav");
     await page.show(<TabBar at="inbox" />);
-    expect(screen.getAllByRole("button")).toHaveLength(7);
-    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Flow", "Backlog", "Chat", "More"]);
     await page.click("Home");
     expect(page.hash()).toBe("");
     await page.click("Chat");
@@ -55,6 +54,7 @@ describe("the sections", () => {
     const { TabBar } = await import("./Nav");
     await page.show(<TabBar at="inbox" />);
     const asked = page.home.got("history").length;
+    await page.click("More");
     await page.user.hover(button("History"));
     await page.pass();
     expect(page.home.got("history").length).toBe(asked + 1);
@@ -67,6 +67,91 @@ describe("the sections", () => {
     const { TabBar } = await import("./Nav");
     await page.show(<TabBar at={null} />);
     expect(button("Home, 120").textContent).toContain("99+");
+  });
+});
+
+describe("More, on a phone (#806)", () => {
+  const more = () => screen.getByRole("button", { name: "More" });
+  const list = () => screen.queryByRole("list", { name: "More" });
+  const focused = () => document.activeElement?.textContent;
+  const open = async (at: "inbox" | "memory" | "settings" = "inbox") => {
+    page = await openPage({ size: "phone" });
+    const { TabBar } = await import("./Nav");
+    await page.show(<TabBar at={at} />);
+  };
+
+  it("lists the other sections and Settings, and says whether it's open", async () => {
+    await open();
+    expect(more().getAttribute("aria-expanded")).toBe("false");
+    await page.click("More");
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect(within(list()!).getAllByRole("button").map((b) => b.textContent)).toEqual(["Jobs", "Memory", "History", "Settings"]);
+    await page.click("More");
+    expect(list()).toBeNull();
+  });
+
+  it("is lit on one of its pages, which the menu marks", async () => {
+    await open();
+    expect(more().hasAttribute("aria-current")).toBe(false);
+    const { TabBar } = await import("./Nav");
+    for (const [at, name] of [["jobs", "Jobs"], ["memory", "Memory"], ["history", "History"], ["settings", "Settings"]] as const) {
+      await page.turn(<TabBar at={at} />);
+      expect(more().hasAttribute("aria-current")).toBe(true);
+      await page.click("More");
+      expect(list()!.querySelector("[aria-current=page]")?.textContent).toBe(name);
+      await page.click("More");
+    }
+  });
+
+  it("closes on a page picked, the one you're on too, a tap outside, and a move elsewhere", async () => {
+    await open("memory");
+    await page.click("More");
+    await page.click("Jobs");
+    expect([page.hash(), list()]).toEqual(["#/jobs", null]);
+    await page.click("More");
+    await page.click("Jobs");
+    expect([page.hash(), list()]).toEqual(["#/jobs", null]);
+    await page.click("More");
+    await page.user.click(document.querySelector(".scrim")!);
+    expect([page.hash(), list()]).toEqual(["#/jobs", null]);
+    await page.click("More");
+    await page.click("Chat");
+    await page.pass();
+    expect([page.hash(), list()]).toEqual(["#/chat", null]);
+  });
+
+  it("stays open when the move before it is told late", async () => {
+    await open();
+    await page.click("More");
+    window.dispatchEvent(new Event("hashchange"));
+    await page.pass();
+    expect(list()).toBeTruthy();
+  });
+
+  it("works from the keyboard", async () => {
+    await open();
+    more().focus();
+    await page.press("{Enter}");
+    expect(focused()).toBe("Jobs");
+    await page.press("{ArrowUp}");
+    expect(focused()).toBe("Settings");
+    await page.press("{ArrowDown}{ArrowDown}");
+    expect(focused()).toBe("Memory");
+    await page.press("{End}");
+    expect(focused()).toBe("Settings");
+    await page.press("{Home}");
+    expect(focused()).toBe("Jobs");
+    await page.press("{Escape}");
+    expect([list(), focused()]).toEqual([null, "More"]);
+    await page.press("{Enter}{ArrowDown}{Enter}");
+    expect([page.hash(), list(), focused()]).toEqual(["#/memory", null, "More"]);
+    // Tabbing out of it shuts it.
+    await page.press("{Enter}");
+    await page.user.tab({ shift: true });
+    expect(focused()).toBe("More");
+    expect(list()).toBeTruthy();
+    await page.user.tab({ shift: true });
+    expect([list(), focused()]).toEqual([null, "Chat"]);
   });
 });
 
