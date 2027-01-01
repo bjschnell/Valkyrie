@@ -2,7 +2,7 @@
 // The docs pane beside a session: its list, one doc or file read in it, its
 // links and its keys.
 import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { closePage, NOON, openPage, screen, type Page } from "../screen.testkit";
 import type { Doc, SessionFile } from "../proto";
 import type { Reading } from "./SessionDocs";
@@ -117,6 +117,46 @@ describe("a doc", () => {
     await open({ reading: { doc: "../x" } });
     expect(page.text()).toContain("That isn't a doc.");
     expect(page.home.got("open_doc")).toEqual([]);
+  });
+});
+
+describe("one that's open (#775)", () => {
+  it("shows what its agent edits in it, where you'd scrolled to", async () => {
+    const text = { "1": "First plan", "a.md": "First notes" };
+    await open({ docs: [doc("1", "Plan")], files: [file("a.md")] }, text);
+    for (const [row, key] of [[/Plan/, "1"], [/a\.md/, "a.md"]] as const) {
+      await page.click(row);
+      expect(page.text()).toContain("First");
+      const scrolled: unknown[] = [];
+      document.querySelector(".session-docs-body")!.scrollTo = ((o: unknown) => void scrolled.push(o)) as never;
+      text[key] = "Second thoughts";
+      await page.pass(6_000);
+      expect(page.text()).toContain("Second thoughts");
+      expect(page.text()).not.toContain("First");
+      expect(scrolled).toEqual([]);
+      await page.click("Back to this session's docs");
+    }
+  });
+
+  it("is read again as you come back to the page, not while you're away", async () => {
+    const text = { "1": "First plan" };
+    await open({ reading: { doc: "1" } }, text);
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    text["1"] = "Second thoughts";
+    await page.pass(20_000);
+    expect(page.home.got("open_doc")).toHaveLength(1);
+    seen.mockRestore();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await page.pass();
+    expect(page.text()).toContain("Second thoughts");
+  });
+
+  it("stays when it can't be read again", async () => {
+    await open({ reading: { doc: "1" } }, { "1": "The plan" });
+    page.home.answers.open_doc = new Error("gone");
+    await page.pass(6_000);
+    expect(page.text()).toContain("The plan");
+    expect(page.text()).not.toContain("Couldn't open it");
   });
 });
 

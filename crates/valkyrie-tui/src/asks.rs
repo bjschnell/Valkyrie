@@ -687,7 +687,10 @@ pub(crate) mod tests {
         assert!(line.starts_with(" ■ accept #31  Sort orders"), "{line}");
         assert!(line.trim_end().ends_with("^\\ a read it"), "{line}");
 
+        assert!(app.session_on_top());
         app.on_input(b"\x1ca".to_vec()).await;
+        // Else a picture beside the session is drawn over the dialog (backlog #771).
+        assert!(!app.session_on_top());
         let drawn = screen(&mut app, 120, 30).join("\n");
         for said in [
             "Item to accept",

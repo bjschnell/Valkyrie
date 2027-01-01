@@ -116,6 +116,15 @@ impl DaemonInfo {
     }
 }
 
+/// What a `Reply::Bytes` holds.
+fn bytes(reply: Reply) -> Result<Vec<u8>> {
+    use base64::Engine;
+    match reply {
+        Reply::Bytes { data } => Ok(base64::engine::general_purpose::STANDARD.decode(data)?),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+}
+
 impl Client {
     pub async fn connect(path: &Path) -> Result<(Client, Pushes)> {
         if let Some(dir) = path.parent() {
@@ -878,6 +887,14 @@ impl Client {
             Reply::Text { text } => Ok(text.into()),
             other => bail!("unexpected reply: {other:?}"),
         }
+    }
+
+    /// Picture `id` of `session` itself, wherever the daemon runs (backlog #771).
+    pub async fn read_picture(&self, session: crate::SessionId, id: u32) -> Result<Vec<u8>> {
+        bytes(
+            self.request(|req| ClientMsg::ReadPicture { req, session, id })
+                .await?,
+        )
     }
 
     /// The docs session `id` wrote, newest first (backlog #311). Listing them
@@ -1711,6 +1728,14 @@ impl Client {
         }
     }
 
+    /// The image `step_image` names, itself, wherever the daemon runs (backlog #771).
+    pub async fn read_step_image(&self, id: u32, name: String) -> Result<Vec<u8>> {
+        bytes(
+            self.request(|req| ClientMsg::ReadStepImage { req, id, name })
+                .await?,
+        )
+    }
+
     /// Claims an item for the session this process runs in, with its branch, pull
     /// request and checkout if given; `steal` takes it from another session (the
     /// user's).
@@ -1877,6 +1902,13 @@ impl Client {
                 width,
                 height,
             })
+            .map_err(|_| anyhow!("daemon connection closed"))
+    }
+
+    /// Fire-and-forget: whether this terminal draws images (see `ClientMsg::TermImages`).
+    pub fn term_images(&self, draws: bool) -> Result<()> {
+        self.out
+            .send(ClientMsg::TermImages { draws })
             .map_err(|_| anyhow!("daemon connection closed"))
     }
 

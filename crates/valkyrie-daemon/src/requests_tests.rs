@@ -41,6 +41,7 @@ const UNANSWERED: &[&str] = &[
     "here",
     "resize",
     "cell_pixels",
+    "term_images",
     "term_colors",
     "half_written",
     "hook",
@@ -426,6 +427,7 @@ async fn connections(w: &World, _: &Path) {
     assert!(tui.presence().await.unwrap() > 0);
 
     tui.cell_pixels(None, 9, 18).unwrap();
+    tui.term_images(false).unwrap();
     let colors = TermColors {
         fg: [1; 3],
         bg: [2; 3],
@@ -435,6 +437,8 @@ async fn connections(w: &World, _: &Path) {
     // The connection takes its messages in order: answered, so the others are in.
     tui.presence().await.unwrap();
     assert_eq!(*w.registry.host.cell_px.locked(), Some((9, 18)));
+    let none = &w.registry.host.no_images;
+    assert!(none.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(*w.registry.host.colors.locked(), Some(colors));
 
     let quota = Quota {
@@ -948,6 +952,12 @@ async fn steps(w: &World, c: &Client, id: u32) {
     refused(c.item_steps(77).await, "77");
     let image = c.step_image(id, "1-1.png".into()).await.unwrap();
     assert!(image.exists());
+    let read = c.read_step_image(id, "1-1.png".into()).await.unwrap();
+    assert_eq!(read, std::fs::read(image).unwrap());
+    refused(
+        c.read_step_image(id, "steps.jsonl".into()).await,
+        "no image steps.jsonl",
+    );
     refused(
         c.step_image(id, "steps.jsonl".into()).await,
         "no image steps.jsonl",
@@ -1278,6 +1288,8 @@ async fn files(w: &World, repo: &Path) {
     refused(c.pictures(NOBODY).await, "no session 9999");
     assert!(c.picture_file(s.id, id).await.unwrap().exists());
     refused(c.picture_file(s.id, 77).await, "no picture 77");
+    assert_eq!(c.read_picture(s.id, id).await.unwrap(), b"<p>one");
+    refused(c.read_picture(s.id, 77).await, "no picture 77");
     s.kill();
 }
 

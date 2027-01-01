@@ -1,6 +1,6 @@
 //! What a session's agent showed (backlog #744), and the mockups on its item, in the
-//! docs column beside it: rows there, opened by the desktop. The web app lists the same
-//! ones (`web/src/lib/pictures.ts`).
+//! docs column beside it: rows there, opened by the desktop, or drawn here where that
+//! can't (`picture_view`). The web app lists the same ones (`web/src/lib/pictures.ts`).
 
 use crate::{App, RunDone, links};
 use anyhow::Context;
@@ -204,11 +204,13 @@ impl App {
         // The files are on the daemon's machine.
         let far = crate::remote().is_some() && !link;
         if far || !links::has_desktop() {
-            let why = match far || links::over_ssh() {
-                true => "can't show pictures over SSH",
-                false => "no desktop here",
+            return match shot {
+                Shot::Picture(_) | Shot::Mockup(..) => self.ask_picture(session, shot, key),
+                Shot::Page(_) => {
+                    self.say("a terminal can't show a page: open it on the web or phone".into())
+                }
+                Shot::Link(_) => self.say("no desktop here: open it on the web or phone".into()),
             };
-            return self.say(format!("{why}: open it on the web or phone"));
         }
         let Some(tx) = self.run_done.clone() else {
             return;

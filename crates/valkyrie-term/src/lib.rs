@@ -111,6 +111,11 @@ impl VtScreen {
         }
     }
 
+    /// Whether the terminal it's shown in draws images (see `ClientMsg::TermImages`).
+    pub fn set_draws(&mut self, draws: bool) {
+        self.images.none = !draws;
+    }
+
     /// The colors a program is told its terminal has (see `ClientMsg::TermColors`).
     pub fn set_colors(&mut self, colors: Option<TermColors>) {
         self.colors = colors;

@@ -29,6 +29,7 @@ mod job_proposals;
 mod jobs;
 mod keys;
 mod keysheet;
+mod kitty;
 mod links;
 mod markdown;
 mod meant;
@@ -39,6 +40,7 @@ mod mouse;
 mod move_chat;
 mod needing;
 mod panes;
+mod picture_view;
 mod pictures;
 mod ping;
 mod prs;
@@ -305,6 +307,8 @@ enum RunDone {
     Commented(Result<String, String>),
     /// A picture was opened, or why not.
     Picture(String),
+    /// A picture to draw here is ready, or why not (backlog #771).
+    Fitted(picture_view::Fitted),
     /// The backlog's `v` opened a mockup, or why not.
     Mockup {
         id: u32,
@@ -447,6 +451,13 @@ struct App {
     watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
     docs: Option<docs::Page>,
+    /// The terminal's answers to whether it draws pictures (backlog #771), and the
+    /// last one: `None` until it says.
+    answers: kitty::Answers,
+    draws: Option<bool>,
+    /// A picture waiting on that answer, and what the terminal shows of ours.
+    picture_asked: Option<picture_view::Asked>,
+    on_screen: picture_view::OnScreen,
     /// The docs a session wrote, read beside its panes (`D` in tab mode, or a
     /// click on a mention of one; backlog #311).
     beside: Option<Beside>,
@@ -703,6 +714,10 @@ impl App {
             reports: Vec::new(),
             watch: None,
             docs: None,
+            answers: kitty::Answers::default(),
+            draws: None,
+            picture_asked: None,
+            on_screen: Default::default(),
             beside: None,
             docs_on: DocsOn::Home,
             wiki: None,
@@ -767,6 +782,7 @@ impl App {
         anim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.daemon = self.client.hello_as(ClientBuild::this("tui")).await.ok();
         self.report_cell(None);
+        self.ask_draws();
         if let Err(e) = self.client.watch_queue().await {
             self.status = format!("queue unavailable: {e:#}");
         }
@@ -807,6 +823,10 @@ impl App {
             tokio::select! {
                 bytes = stdin.recv() => match bytes {
                     Some(bytes) => {
+                        let bytes = self.take_answers(bytes);
+                        if bytes.is_empty() {
+                            continue;
+                        }
                         if is_you(&bytes) && here_at.is_none_or(|t| t.elapsed() >= HERE_EVERY) {
                             let _ = self.client.here();
                             here_at = Some(Instant::now());
@@ -864,6 +884,7 @@ impl App {
                         self.report_cell(None);
                     }
                     self.relayout();
+                    self.on_screen.resized();
                     terminal.backend_mut().forget();
                     terminal.autoresize()?;
                 }
@@ -880,6 +901,7 @@ impl App {
                     self.conn_tick();
                     self.far_tick().await;
                     self.move_tick();
+                    self.picture_tick();
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
                     self.update_preview().await;
@@ -1059,6 +1081,7 @@ impl App {
         // snapshot puts back the ones still shown.
         let mut out = term::outer();
         let _ = write!(out, "{CLEAR_IMAGES}").and_then(|()| out.flush());
+        self.on_screen.cleared();
         let attached = match self.session_size() {
             Ok(size) => self.client.attach(id, size).await,
             Err(e) => Err(e),
@@ -2238,6 +2261,7 @@ impl App {
     /// is still open.
     fn reset_outer_modes(&mut self) {
         let _ = reset_terminal_modes();
+        self.on_screen.cleared();
         self.paste_forced = false;
         self.home_captured = false;
     }
@@ -3772,6 +3796,16 @@ impl App {
             if (tabs.contains(Position::new(m.x, m.y)) || dragging) && !busy {
                 return self.tab_click(tabs, m).await;
             }
+        }
+        let picture = self.beside.as_ref().and_then(|b| b.picture.as_ref());
+        let picture = picture.filter(|_| self.beside_shown() && !self.diff_shown());
+        let big = picture.is_some_and(picture_view::View::is_big);
+        let over = self
+            .beside_area()
+            .is_some_and(|a| a.contains(Position::new(m.x, m.y)));
+        // A picture takes no clicks, and at full size it's over the session.
+        if big || picture.is_some() && over {
+            return;
         }
         // Over the docs beside the session: theirs.
         if let Some(area) = self.beside_area()
@@ -5723,6 +5757,7 @@ impl App {
                 self.say(e);
             }
             RunDone::Picture(said) => self.say(said),
+            RunDone::Fitted(got) => self.picture_fitted(got),
             RunDone::Mockup { id, step, got } => self.mockup_opened(id, step, got),
             RunDone::Commented(Ok(said)) => self.say(format!("comment {said}")),
             RunDone::Commented(Err(e)) => self.say(format!("can't send it: {e}")),
@@ -7351,6 +7386,7 @@ impl App {
                 session,
                 page,
                 diff: None,
+                picture: None,
             });
             self.relayout();
             self.load_beside().await;
@@ -7359,6 +7395,10 @@ impl App {
         {
             // From its changes back to its docs, asked for again.
             self.load_beside().await;
+        }
+        // A doc asked for is read, not left behind the picture that's open.
+        if let Some(b) = self.beside.as_mut().filter(|_| key.is_some()) {
+            b.picture = None;
         }
         let act = key.and_then(|key| self.beside.as_mut()?.page.read(&key));
         if let Some(act) = act {
@@ -7387,6 +7427,7 @@ impl App {
                     session,
                     page,
                     diff: Some(diff::Page::default()),
+                    picture: None,
                 });
                 self.relayout();
             }
@@ -7466,6 +7507,12 @@ impl App {
         if let Some(d) = &mut b.diff {
             if d.keys(bytes) {
                 self.close_beside();
+            }
+            return;
+        }
+        if let Some(p) = &mut b.picture {
+            if !p.keys(bytes) {
+                b.picture = None;
             }
             return;
         }
@@ -8685,7 +8732,30 @@ impl App {
         let mut shown = keysheet::Shown::default();
         terminal.draw(|frame| shown = self.draw_all(frame))?;
         self.shown_keys = shown;
+        self.show_pictures()?;
         Ok(())
+    }
+
+    /// Whether nothing is open over the session, which then has the cursor.
+    fn session_on_top(&self) -> bool {
+        !self.tab_mode
+            && self.ask.is_none()
+            && self.renaming.is_none()
+            && self.menu.is_none()
+            && self.reviewing.is_none()
+            && self.settings_cursor.is_none()
+            && self.keys_page.is_none()
+            && self.digest.is_none()
+            && self.supervisor.is_none()
+            && self.reports_page.is_none()
+            && self.jobs_page.is_none()
+            && self.chats_page.is_none()
+            && self.wiki.is_none()
+            && !self.docs_shown()
+            && self.backlog.is_none()
+            && !self.mini_open()
+            && self.switcher.is_none()
+            && !self.rail_open()
     }
 
     /// The whole screen: the section or session, what's open over it, then the keys
@@ -8699,24 +8769,7 @@ impl App {
                 Some(view) => {
                     let (whole, tabs) = self.split_tabs(body);
                     let (main, docs_area) = self.beside_split(whole);
-                    let cursor = !self.tab_mode
-                        && self.ask.is_none()
-                        && self.renaming.is_none()
-                        && self.menu.is_none()
-                        && self.reviewing.is_none()
-                        && self.settings_cursor.is_none()
-                        && self.keys_page.is_none()
-                        && self.digest.is_none()
-                        && self.supervisor.is_none()
-                        && self.reports_page.is_none()
-                        && self.jobs_page.is_none()
-                        && self.chats_page.is_none()
-                        && self.wiki.is_none()
-                        && !self.docs_shown()
-                        && self.backlog.is_none()
-                        && !self.mini_open()
-                        && self.switcher.is_none()
-                        && !self.rail_open();
+                    let cursor = self.session_on_top();
                     // The docs beside have the keyboard: no cursor in a pane.
                     let cursor = cursor && docs_area.is_none();
                     // Covered whole on a narrow screen, the panes aren't drawn.
@@ -8728,6 +8781,10 @@ impl App {
                     }
                     if let Some(tabs) = tabs {
                         self.draw_tabs(frame, tabs);
+                    }
+                    let picture = self.beside.as_ref().and_then(|b| b.picture.as_ref());
+                    if let Some(p) = picture.filter(|_| self.beside_shown() && !self.diff_shown()) {
+                        p.draw_big(frame, body, self.settings.theme);
                     }
                     if let Some(session) = self.peeked() {
                         self.draw_peek(frame, main, tabs, session);
@@ -8903,7 +8960,38 @@ impl App {
         if let Some((width, height)) = cell_pixels() {
             let _ = self.client.cell_pixels(session, width, height);
         }
+        self.report_draws();
         self.report_colors(session);
+    }
+
+    /// Asks the terminal whether it draws pictures: `take_answers` hears it.
+    fn ask_draws(&mut self) {
+        let mut out = term::outer();
+        if write!(out, "{}", kitty::ask())
+            .and_then(|()| out.flush())
+            .is_ok()
+        {
+            self.answers.asking();
+        }
+    }
+
+    /// `bytes` as typed, without what the terminal answered.
+    fn take_answers(&mut self, bytes: Vec<u8>) -> Vec<u8> {
+        let (typed, said) = self.answers.take(bytes);
+        if let Some(draws) = said {
+            self.draws = said;
+            self.report_draws();
+            self.picture_answered(draws);
+        }
+        typed
+    }
+
+    /// Tells the daemon what the terminal said, for the programs in its sessions: one
+    /// of them may be a valk on another machine, asking the same.
+    fn report_draws(&self) {
+        if let Some(draws) = self.draws {
+            let _ = self.client.term_images(draws);
+        }
     }
 
     /// Tells the daemon what colors sessions are drawn with, so a program that asks
@@ -10586,7 +10674,10 @@ impl App {
         };
         match &b.diff {
             Some(d) => d.draw_in(frame, area, t),
-            None => b.page.draw_in(frame, area, t),
+            None => match &b.picture {
+                Some(p) => p.draw(frame, area, t),
+                None => b.page.draw_in(frame, area, t),
+            },
         }
     }
 
@@ -13612,6 +13703,8 @@ struct Beside {
     page: docs::Page,
     /// Its diff, shown in the column instead of its docs (`^\ C`, backlog #314).
     diff: Option<diff::Page>,
+    /// The picture drawn over its docs (backlog #771).
+    picture: Option<picture_view::View>,
 }
 
 /// Which docs page an action is for.
@@ -15035,12 +15128,26 @@ mod tests {
         app.view = Some(Attached::new(2, "app".into(), None));
         app.on_keys(vec![TABS_KEY, b'D']).await;
         links::OVER_SSH.with(|s| s.set(true));
+        let said = |app: &App| {
+            let said = app.view.as_ref().and_then(|v| v.notice.clone());
+            said.map(|(text, _)| text).unwrap_or_default()
+        };
+        // The terminal is asked, and says only what it is: it draws none.
+        app.on_keys(b"\r".to_vec()).await;
+        assert!(!said(&app).contains("open it on"), "{}", said(&app));
+        assert_eq!(app.take_answers(b"\x1b[?6cj".to_vec()), b"j");
+        assert!(said(&app).contains("open it on the web or phone"));
+        // One that never answers is taken for the same, after a moment.
+        app.view.as_mut().unwrap().notice = None;
         app.on_keys(b"\r".to_vec()).await;
         links::OVER_SSH.with(|s| s.set(false));
-        let said = app.view.as_ref().and_then(|v| v.notice.clone());
-        let said = said.map(|(text, _)| text).unwrap_or_default();
-        assert!(said.contains("open it on the web or phone"), "{said}");
-        assert!(app.beside_shown(), "the list stays");
+        app.picture_tick();
+        assert!(!said(&app).contains("open it on"), "{}", said(&app));
+        app.picture_asked.as_mut().unwrap().long_ago();
+        app.picture_tick();
+        assert!(said(&app).contains("open it on the web or phone"));
+        let picture = app.beside.as_ref().unwrap().picture.is_some();
+        assert!(app.beside_shown() && !picture, "the list stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

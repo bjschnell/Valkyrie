@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use std::path::PathBuf;
 use std::sync::Arc;
 use valkyrie_context::docs::{Author, Deleted, Origin, PlanDraft, PlanSaved, Saved};
-use valkyrie_proto::{NewDoc, Reply, SessionId};
+use valkyrie_proto::{DocKind, NewDoc, Reply, SessionId};
 
 /// The user, writing from the web app. Vouched for, so not an agent; and not
 /// the session `valk web` happens to run in, which would claim the edit.
@@ -363,12 +363,17 @@ impl Registry {
             .into_iter()
             .filter_map(|(doc, id)| {
                 let comment = comments.open_one(doc, id)?;
-                let title = docs.origin(&doc.to_string()).ok()?.title;
+                let origin = docs.origin(&doc.to_string()).ok()?;
+                let approved = origin.kind == DocKind::Plan && docs.approved(doc);
                 if let Err(e) = comments.sent(doc, id, &name, conversation.as_deref(), now) {
                     tracing::warn!(doc, id, "doc comment: {e:#}");
                 }
                 Some(valkyrie_context::comments::told(
-                    doc, &title, &comment, "valk",
+                    doc,
+                    &origin.title,
+                    &comment,
+                    approved,
+                    "valk",
                 ))
             })
             .collect()
@@ -456,7 +461,7 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::context::{AS_CALLER, Caller};
-    use valkyrie_proto::{CommentState, DocKind, Size, SpawnSpec};
+    use valkyrie_proto::{CommentState, Size, SpawnSpec};
 
     fn as_caller(agent: Option<&str>, session: Option<Arc<Session>>) {
         let agent = agent.map(str::to_string);
@@ -836,6 +841,79 @@ mod tests {
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         author.kill();
         other.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #773: approval was for the text the user read, so no agent edits
+    /// an approved plan; the user still can.
+    #[test]
+    fn an_agent_cant_edit_a_plan_the_user_approved() {
+        let dir =
+            std::env::temp_dir().join(format!("valkyrie-plan-approved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let write = |kind: DocKind| {
+            let new = NewDoc {
+                cwd: dir.clone(),
+                title: format!("A {kind:?}"),
+                kind,
+                global: true,
+                body: "one\n".into(),
+            };
+            match registry.write_doc(new, None).unwrap() {
+                Reply::Doc { doc } => doc.id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let read = |id: u32| match registry.read_doc(&id.to_string(), None).unwrap() {
+            Reply::Doc { doc } => (doc.hash.unwrap(), doc.text.unwrap()),
+            other => panic!("{other:?}"),
+        };
+        let edit = |id: u32, body: &str| registry.edit_doc(id, &read(id).0, body, None);
+        let comment = |id: u32, text: &str| {
+            as_caller(None, None);
+            registry
+                .comment_doc(&id.to_string(), None, text, None)
+                .unwrap();
+            as_caller(Some("claude"), None);
+        };
+
+        as_caller(Some("claude"), None);
+        let (plan, note) = (write(DocKind::Plan), write(DocKind::Note));
+        // Feedback asks for an edit.
+        comment(plan, "great, but add two");
+        edit(plan, "one, two\n").unwrap();
+
+        comment(plan, "lgtm");
+        let approved = read(plan);
+        let refused = edit(plan, "three\n");
+        assert!(
+            refused.as_ref().is_err_and(|e| {
+                let e = e.to_string();
+                e.contains("approved") && e.contains("valk doc write")
+            }),
+            "{refused:?}"
+        );
+        assert_eq!(read(plan), approved);
+
+        // Only a plan is approved: praise on a note doesn't lock it.
+        comment(note, "great");
+        edit(note, "two\n").unwrap();
+
+        as_caller(None, None);
+        edit(plan, "the user's\n").unwrap();
+
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

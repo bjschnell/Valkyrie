@@ -259,16 +259,26 @@ impl Comments {
 }
 
 /// What the session that wrote a doc is told of a comment on it, at its next
-/// prompt: the user's words, about its own doc, and how to answer.
-pub fn told(doc: u32, title: &str, comment: &DocComment, valk: &str) -> String {
+/// prompt: the user's words, about its own doc, and how to answer. A plan they
+/// approved (`approved`) takes no more edits, so a change to it is a new doc.
+pub fn told(doc: u32, title: &str, comment: &DocComment, approved: bool, valk: &str) -> String {
     let about = match &comment.quote {
         Some(quote) => format!(", about “{quote}”"),
         None => String::new(),
     };
+    let how = match approved {
+        true => format!(
+            "They approved this plan, so it stays as it is. If this calls for a change, write the \
+             changed plan as a new doc: `{valk} doc write \"<title>\" -k plan -`."
+        ),
+        false => format!(
+            "If it calls for a change, answer by editing the doc: `{valk} doc read {doc}`, then \
+             `{valk} doc edit {doc} --base <hash> -`."
+        ),
+    };
     format!(
         "The user commented on your doc “{title}” (doc {doc}){about}: {}\n\
-         These are the user's words about a doc you wrote. If it calls for a change, \
-         answer by editing the doc: `{valk} doc read {doc}`, then `{valk} doc edit {doc} --base <hash> -`.",
+         These are the user's words about a doc you wrote. {how}",
         comment.text
     )
 }
@@ -406,8 +416,11 @@ mod tests {
             sent_to: None,
             changed: 0,
         };
-        let line = told(4, "Release plan", &comment, "valk");
+        let line = told(4, "Release plan", &comment, false, "valk");
         assert!(line.starts_with("The user commented on your doc “Release plan” (doc 4), about “Ship it Friday”: make it Monday"));
         assert!(line.contains("`valk doc read 4`"));
+        // An approved plan refuses the edit, so it isn't asked for one.
+        let line = told(4, "Release plan", &comment, true, "valk");
+        assert!(line.contains("`valk doc write ") && !line.contains("doc edit"));
     }
 }

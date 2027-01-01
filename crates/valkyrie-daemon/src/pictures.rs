@@ -4,9 +4,10 @@
 use crate::Registry;
 use crate::context::{Peer, now_secs};
 use crate::lock::Locked;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use std::io::Read;
 use std::sync::Mutex;
-use valkyrie_context::pictures::Pictures;
+use valkyrie_context::pictures::{MAX_BYTES, Pictures};
 use valkyrie_proto::{NewPicture, Reply, SessionId};
 
 /// One list is read, added to and written at a time.
@@ -70,6 +71,28 @@ impl Registry {
             text: path.display().to_string(),
         })
     }
+}
+
+/// The picture whose path a request was answered with, itself (backlog #771).
+pub(crate) async fn read(path: Result<Reply>) -> Result<Reply> {
+    use base64::Engine;
+    let Reply::Text { text: path } = path? else {
+        bail!("no path to read");
+    };
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let file = std::fs::File::open(path).context("the picture is gone")?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        // More wouldn't fit a frame, and nothing that big was kept.
+        if bytes.len() as u64 > MAX_BYTES {
+            bail!("it's over {} MB", MAX_BYTES >> 20);
+        }
+        Ok(bytes)
+    })
+    .await??;
+    Ok(Reply::Bytes {
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 #[cfg(test)]

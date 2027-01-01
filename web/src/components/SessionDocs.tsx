@@ -6,6 +6,7 @@ import { isText, linked } from "../lib/files";
 import { body, resolver, validKey } from "../lib/docs";
 import { clock } from "../lib/chat";
 import { docHash } from "../lib/routes";
+import { newer, useReread } from "../lib/reread";
 import { Back } from "./icons";
 import { Loading } from "./bits";
 import { Markdown } from "./Markdown";
@@ -301,6 +302,7 @@ function FileReader({
       live = false;
     };
   }, [session, host, path]);
+  useReread(`${host} ${session} ${path}`, text !== null, () => readSessionFile(session, path, host), (got) => setText(got.text));
 
   const rel = useMemo(() => (href: string) => linked(path, href), [path]);
   const onClick = (e: MouseEvent) => {
@@ -379,6 +381,7 @@ function Reader({
       live = false;
     };
   }, [docKey, host]);
+  useReread(`${host} ${docKey}`, doc !== null, () => openDoc(docKey, host), (d) => setDoc((old) => newer(old, d)));
   // Wikilinks resolve against every doc, as on the Docs page; fetched once.
   useEffect(() => {
     let live = true;

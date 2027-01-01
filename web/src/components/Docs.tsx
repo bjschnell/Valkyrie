@@ -33,6 +33,7 @@ import { EmptyState, ErrorState } from "./states";
 import { Back } from "./icons";
 import { Markdown, type BlockComments } from "./Markdown";
 import { usePageKeys } from "../lib/pageKeys";
+import { newer, useReread } from "../lib/reread";
 
 const go = (hash: string) => {
   location.hash = hash;
@@ -244,6 +245,8 @@ export function DocView({ docKey, host }: { docKey: string; host: string }) {
       live = false;
     };
   }, [status, docKey, host, retry]);
+  // Not under the editor or history, which work from the version they opened on.
+  useReread(`${host} ${docKey}`, doc !== null && mode === "read", () => openDoc(docKey, host), (d) => setDoc((old) => newer(old, d)));
 
   const wiki = useMemo(() => resolver(list), [list]);
   const text = useMemo(() => (doc?.text ? body(doc.text) : ""), [doc]);

@@ -18,13 +18,13 @@ pub fn waiting(items: &[Item], now: u64) -> Vec<Move> {
             text: format!("is #{} what you meant?", i.number),
             what: i.title.clone(),
             door: Door::Item { id: i.id },
+            sessions: Vec::new(),
             from: Vec::new(),
             marks: Vec::new(),
             last_ms: asked * 1000,
             since_ms: None,
             holds: 0,
             quiet: true,
-            sessions: Vec::new(),
             ask: None,
         })
     };
