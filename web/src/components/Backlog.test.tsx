@@ -2,7 +2,7 @@
 // The backlog's board: what's in which lane, finding, moving and answering cards.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { agent, closePage, fireEvent, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, fireEvent, NOON, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
 
 const S = NOON / 1000;
@@ -202,6 +202,16 @@ describe("narrowing it", () => {
     expect(page.text()).toContain("Nothing open here");
     await page.click("Show every repository");
     expect(titles()).toContain("Open");
+  });
+
+  it("leaves the Enter that picks an input method's word to the keyboard (#680)", async () => {
+    await open();
+    await page.press("/");
+    await page.fill(box(), "login");
+    pickWord(box());
+    await page.pass();
+    expect(document.activeElement).toBe(box());
+    expect(cursor()).toBeNull();
   });
 
   it("finds by words or number, the one named first", async () => {

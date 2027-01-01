@@ -5,6 +5,7 @@ import { base, itemRef } from "../lib/backlog";
 import { draft, itemRow, lines, pickable, rowsFrom, spoken, summary, taskRow, type Context, type Row } from "../lib/batch";
 import { command, lastRan, slug, type Found, type Ran } from "../lib/compose";
 import { canDictate, dictate, type Dictation } from "../lib/dictation";
+import { composing } from "../lib/keys";
 import { launchItem, startTask, toast, useApp } from "../store";
 import type { Item } from "../proto";
 import { AgentChip, composerDraft, lastRepo, RepoChip, rememberedRan, rememberStart, setComposerDraft, useOffered } from "./Composer";
@@ -193,7 +194,7 @@ export function StartAgents() {
 
   const onKey = (e: ReactKeyboardEvent<HTMLDialogElement>) => {
     // Alt keys still move between sessions; the rest are the dialog's, not the Inbox's behind it.
-    if (e.altKey || e.nativeEvent.isComposing) return;
+    if (e.altKey || composing(e)) return;
     e.stopPropagation();
     const mod = e.ctrlKey || e.metaKey;
     const t = e.target as HTMLElement;

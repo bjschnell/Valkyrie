@@ -4,6 +4,7 @@ import { editPatch } from "../lib/optimistic";
 import { GROUPS, allFeatures, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureFinished, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { formOf, intentChange, isChange, type IntentForm } from "../lib/intent";
 import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
+import { composing } from "../lib/keys";
 import { dropAt, movable } from "../lib/place";
 import { useReorder } from "../lib/useReorder";
 import { age } from "../lib/time";
@@ -451,7 +452,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
                 value={query}
                 onChange={(e) => search(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
+                  if (composing(e)) return;
                   if (e.key === "Enter") {
                     e.currentTarget.blur();
                     // On a phone, in the lane on show.

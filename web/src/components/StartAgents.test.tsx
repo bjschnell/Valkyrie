@@ -3,7 +3,7 @@
 // and what stays when some can't.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { item } from "../store.testkit";
-import { agent, closePage, fireEvent, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, fireEvent, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 
 const API = "/home/u/repos/api";
 const WEB = "/home/u/repos/web";
@@ -74,6 +74,15 @@ describe("the list", () => {
     expect(labels()).toEqual(["1. Fix login", "2. one", "3. two"]);
     await page.press("half{Shift>}{Enter}{/Shift}");
     expect(labels()).toHaveLength(4);
+  });
+
+  it("leaves the Enter that picks an input method's word to the keyboard (#680)", async () => {
+    await open();
+    await page.fill(box(), "ログイン");
+    pickWord(box());
+    await page.pass();
+    expect(labels()).toEqual([]);
+    expect(box().value).toBe("ログイン");
   });
 
   it("changes where a line runs and on what, and drops it", async () => {

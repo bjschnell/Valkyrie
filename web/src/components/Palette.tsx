@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
 import { entries, rank, type Entry } from "../lib/palette";
+import { composing } from "../lib/keys";
 import { lookList, lookText, setLook, useLook, useLooksVersion } from "../lib/theme";
 import { allDocs, decide, openOrchestrator, setStatus, useApp } from "../store";
 import { needing } from "../lib/needing";
@@ -107,7 +108,7 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") move(1);
     else if (e.key === "ArrowUp") move(-1);
-    else if (e.key === "Enter" && !e.nativeEvent.isComposing) choose(shown[pick]);
+    else if (e.key === "Enter" && !composing(e)) choose(shown[pick]);
     else return;
     e.preventDefault();
   };
