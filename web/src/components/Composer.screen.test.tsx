@@ -3,7 +3,7 @@
 // and what each daemon is asked. Composer.test.ts has the plain shell's requests.
 import { afterEach, describe, expect, it } from "vitest";
 import { item } from "../store.testkit";
-import { agent, closePage, fireEvent, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 
 const API = "/home/u/repos/api";
 const WEB = "/home/u/repos/web";
@@ -53,10 +53,10 @@ describe("a line", () => {
     expect(composer.rememberedRan()).toEqual({ [API]: { agent: "claude" } });
   });
 
-  it("leaves the Enter that ends a word being composed to the keyboard", async () => {
+  it("leaves the Enter that picks an input method's word to the keyboard (#680)", async () => {
     await open();
     await page.fill(box(), "ログイン");
-    fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+    pickWord(box());
     await page.pass();
     expect(spawned()).toEqual([]);
     expect(box().value).toBe("ログイン");

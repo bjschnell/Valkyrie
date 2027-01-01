@@ -4,6 +4,7 @@ import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { usePageKeys } from "../lib/pageKeys";
 import { wrapShown } from "../lib/wrap";
+import { composing } from "../lib/keys";
 import { answer, followWatch, sendTo, setWatch, useApp } from "../store";
 import { watchedAll, watchSplit, WATCH_MAX, type Watched } from "../lib/watch";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
@@ -256,7 +257,7 @@ function Say({ s, host }: { s: SessionInfo; host: string }) {
         autoComplete="off"
         onChange={(e) => setText(e.target.value.replace(/[\r\n]+/g, " "))}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter" && !composing(e)) {
             e.preventDefault();
             if (sendTo(s.id, text, host)) setText("");
           }

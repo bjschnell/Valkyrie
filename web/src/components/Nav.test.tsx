@@ -2,7 +2,7 @@
 // The app's shell: the rail and tab bar, the tabs in a section, the palette, the
 // '?' sheet, toasts, and what's said when the daemon is out of reach.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agent, closePage, fireEvent, NOON, openPage, screen, within, type Page } from "../screen.testkit";
+import { agent, closePage, fireEvent, NOON, openPage, pickWord, screen, within, type Page } from "../screen.testkit";
 import { item } from "../store.testkit";
 
 let page: Page;
@@ -208,7 +208,13 @@ describe("the palette", () => {
     const was = picked();
     await page.push(page.home, { t: "proposals", items: [{ ...decision, id: 6, title: "Another" }, decision] });
     expect(picked()).toBe(was);
-    fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+  });
+
+  it("leaves the Enter that picks an input method's word to the keyboard (#680)", async () => {
+    await open();
+    await find("login");
+    pickWord(box());
+    await page.pass();
     expect(closed).not.toHaveBeenCalled();
   });
 

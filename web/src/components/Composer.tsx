@@ -19,6 +19,7 @@ import {
 } from "../lib/compose";
 import { repoChoices } from "../lib/repos";
 import { age } from "../lib/time";
+import { composing } from "../lib/keys";
 import { addItem, chatSettings, launchItem, startChat, startShell, startTask, statusOn, supervisorLog, supervisorWatch, toast, useApp } from "../store";
 import { useCached } from "../cache";
 import { useRepos } from "./Repos";
@@ -250,7 +251,7 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
   };
 
   const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (composing(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.currentTarget.blur();

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Watch: up to four sessions' conversations side by side, on any machine.
 import { afterEach, describe, expect, it } from "vitest";
-import { agent, closePage, fireEvent, openPage, screen, within, type Page } from "../screen.testkit";
+import { agent, closePage, openPage, pickWord, screen, within, type Page } from "../screen.testkit";
 
 let page: Page;
 const PROMPT = "Do you want to run it?\n\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
@@ -73,6 +73,16 @@ describe("the tiles", () => {
     expect(within(tile("s1")).queryByRole("button", { name: /Yes/ })).toBeNull();
   });
 
+  it("leave the Enter that picks an input method's word to the keyboard (#680)", async () => {
+    await open({ home: [on(1)] });
+    const box = screen.getByRole<HTMLInputElement>("textbox", { name: "Write to s1" });
+    await page.fill(box, "ログイン");
+    pickWord(box);
+    await page.pass();
+    expect(box.value).toBe("ログイン");
+    expect(page.home.typed(1)).toEqual([]);
+  });
+
   it("take a line for the agent", async () => {
     await open({ home: [on(1)] });
     const box = screen.getByRole<HTMLInputElement>("textbox", { name: "Write to s1" });
@@ -80,9 +90,6 @@ describe("the tiles", () => {
     await page.press("{Enter}");
     expect(box.value).toBe("  ");
     await page.fill(box, "try again");
-    // The Enter that takes an input method's word isn't a send.
-    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
-    expect(box.value).toBe("try again");
     await waits(1);
     await page.press("2");
     expect(page.home.typed(1)).toEqual([]);
