@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getJson, type Review } from "../lib/api";
 import type { SessionId } from "../proto";
+import { RELOAD_MS } from "../lib/reread";
 import { HOME, sessionHash } from "../lib/fleet";
 import { useApp } from "../store";
 import { Back } from "./icons";
 import { Loading } from "./bits";
 import { FileCard, firstOpen } from "./Review";
-
-/** How often its diff is read again while the pane is open. */
-const RELOAD_MS = 5000;
 
 /**
  * A session's changes, read beside it (backlog #314): its repo's diff since the
