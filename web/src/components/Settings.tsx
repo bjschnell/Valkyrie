@@ -10,6 +10,7 @@ import { Backdrop } from "./Backdrop";
 import { Connections, useHasHosts } from "./Connections";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME } from "../lib/fleet";
+import { composing } from "../lib/keys";
 import { SectionTabs, type Tab } from "./Nav";
 import { HASH } from "../lib/routes";
 import { usePageKeys } from "../lib/pageKeys";
@@ -264,7 +265,7 @@ function WebServerSettings({ host: daemon }: { host: string }) {
     change({ url: url.trim() });
   };
   const enter = (save: () => void) => (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !composing(e)) {
       e.preventDefault();
       save();
     }

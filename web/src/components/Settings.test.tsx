@@ -3,7 +3,7 @@
 // device, and the daemon's web server, updates and reviews, here or on another
 // machine.
 import { afterEach, describe, expect, it } from "vitest";
-import { closePage, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { closePage, NOON, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 
 const WEB = { run: "running", on: true, listen: "127.0.0.1:8790", url: null, default_url: "https://me.ts.net", host: { on: false, port: 7900, addrs: [], note: null } };
 
@@ -293,6 +293,16 @@ describe("the web server", () => {
     await page.pass();
     expect(changed()).toEqual([{ url: "https://x.y" }]);
     expect(field("Phone URL").value).toBe("https://x.y");
+  });
+
+  it("doesn't save on the Enter that picks an input method's word (#793)", async () => {
+    await open();
+    await page.fill(field("Phone URL"), "https://日本");
+    pickWord(field("Phone URL"));
+    await page.pass();
+    expect(changed()).toEqual([]);
+    await page.press("{Enter}");
+    expect(changed()).toEqual([{ url: "https://日本" }]);
   });
 
   it("says why a change didn't take", async () => {

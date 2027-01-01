@@ -1427,7 +1427,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
     warned = 0;
     unsaved = () => dirty.current();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.key !== "Escape" || composing(e) || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       e.preventDefault();
       toReading();
     };

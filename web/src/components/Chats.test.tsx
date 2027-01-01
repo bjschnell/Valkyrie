@@ -430,6 +430,16 @@ describe("Settings' Chat group", () => {
     ]);
   });
 
+  it("doesn't save on the Enter that picks an input method's word (#793)", async () => {
+    await show();
+    await page.fill(field("Home folder"), "/home/u/日本");
+    pickWord(field("Home folder"));
+    await page.pass();
+    expect(sets()).toEqual([]);
+    await page.press("{Enter}");
+    expect(sets()).toEqual([{ ...SETTINGS, folder: "/home/u/日本" }]);
+  });
+
   it("changes the agent, but not to the one it is", async () => {
     await show();
     await page.click("claude", "radio");

@@ -3,6 +3,7 @@ import type { RepoEdit, RepoList } from "../proto";
 import { repoEdit, repoList, toast } from "../store";
 import { useCached } from "../cache";
 import { HOME } from "../lib/fleet";
+import { composing } from "../lib/keys";
 import { atHost } from "../lib/routes";
 import { addedRepo, repoChoices } from "../lib/repos";
 
@@ -89,6 +90,7 @@ export function RepoSelect({
             value={path}
             onChange={(e) => setPath(e.target.value)}
             onKeyDown={(e) => {
+              if (composing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void add();

@@ -2,7 +2,7 @@
 // The repository picker, and adding one by its path in place.
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { closePage, NOON, openPage, screen, within, type Page } from "../screen.testkit";
+import { closePage, NOON, openPage, pickWord, screen, within, type Page } from "../screen.testkit";
 
 const list = (...repos: { path: string; added?: boolean }[]) => ({ t: "repos", list: { repos: repos.map((r) => ({ label: r.path, last_ms: NOON, added: false, ...r })), folders: [], hidden: [] } });
 let page: Page;
@@ -64,5 +64,17 @@ describe("the picker", () => {
     await pick("Add a repository…");
     await pick("api");
     expect(path()).toBeNull();
+  });
+
+  it("leaves an input method's Enter and Escape to the keyboard (#793)", async () => {
+    await open();
+    await pick("Add a repository…");
+    await page.fill(path()!, "~/日本");
+    pickWord(path()!);
+    await page.pass();
+    expect(page.home.got("repo_edit")).toEqual([]);
+    pickWord(path()!, "Escape");
+    await page.pass();
+    expect(path()?.value).toBe("~/日本");
   });
 });

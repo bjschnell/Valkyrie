@@ -3,7 +3,7 @@
 // it opens is the address's.
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { agent, closePage, NOON, openPage, screen, within, type Page } from "../screen.testkit";
+import { agent, closePage, NOON, openPage, pickWord, screen, within, type Page } from "../screen.testkit";
 import { item } from "../store.testkit";
 
 const S = NOON / 1000;
@@ -116,6 +116,17 @@ describe("an item beside the board", () => {
     expect(title()!.value).toBe("Mine");
     await click("Save");
     expect([reads(), page.hash()]).toEqual(["Mine", "#/backlog/api/1"]);
+  });
+
+  it("keeps its form on the Escape that drops an input method's word (#793)", async () => {
+    await openApp("#/backlog/1/edit");
+    const title = screen.getByRole("textbox", { name: "Title" });
+    title.focus();
+    pickWord(title, "Escape");
+    await settle();
+    expect([reads(), page.hash()]).toEqual([null, "#/backlog/api/1/edit"]);
+    await press("{Escape}");
+    expect(reads()).toBe("Login loops");
   });
 
   it("closes when it's deleted, and says when there's none", async () => {
