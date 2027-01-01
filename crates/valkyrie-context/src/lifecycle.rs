@@ -4,7 +4,9 @@
 //! its agent said in its wrap-up (`valk wrap`). The facts set the stage. Where the
 //! wrap-up says otherwise, a mark says so ("⚠ no PR found") beside the agent's own
 //! words, which are never rewritten, but for a merge it asks of you while the pull
-//! request is reviewed (backlog #571) or its checks run (#592), which waits. With no wrap-up, the facts fill in.
+//! request is reviewed (backlog #571) or its checks run (#592), which waits. A plan
+//! it leaves out that still needs your approval is added to what it asks (#796).
+//! With no wrap-up, the facts fill in.
 //!
 //! The rules are the away digest's `Outcome` reasoning (`digest::classify`) in
 //! doc 14's stages, plus two: a reply ending on a question is "asked you", and a
@@ -211,6 +213,8 @@ struct Read {
     stage: Option<Stage>,
     side: Option<WorkSide>,
     you: Vec<String>,
+    /// The plan doc waiting on the user's approval.
+    plan: Option<u32>,
     /// The row's text without a wrap-up.
     said: Option<String>,
     /// The stage is a fact (a PR's state, the item shipped), not a guess: it
@@ -221,6 +225,23 @@ struct Read {
 /// `PR #12` from its URL.
 pub fn pr_label(url: &str) -> String {
     crate::digest::pr_label(url)
+}
+
+/// What's asked of the user for plan doc `id`.
+fn approve_plan(id: u32) -> String {
+    format!("approve plan (doc {id})")
+}
+
+/// Whether a wrap-up's `you` already asks about plan doc `id`: it names the doc,
+/// or no doc and it's the plan to approve or review.
+fn asks_plan(you: &str, id: u32) -> bool {
+    match crate::moves::doc_in(you) {
+        Some(doc) => doc == id,
+        None => {
+            let lower = you.trim_start().to_lowercase();
+            (lower.starts_with("approve") || lower.starts_with("review")) && lower.contains("plan")
+        }
+    }
 }
 
 fn read(facts: &Facts, item: Option<&Item>, plans: &[Plan]) -> Read {
@@ -295,7 +316,8 @@ fn read(facts: &Facts, item: Option<&Item>, plans: &[Plan]) -> Read {
             .max_by_key(|p| p.at_ms)
     {
         r.stage = Some(Stage::Planning);
-        let you = format!("approve plan (doc {})", plan.id);
+        r.plan = Some(plan.id);
+        let you = approve_plan(plan.id);
         r.said = Some(format!("you: {you}"));
         r.you.push(you);
     }
@@ -411,10 +433,16 @@ pub fn classify(
     };
     let marks = check(facts, wrap);
     let waits = facts.waits_on(&wrap.you);
-    let wrap = &Wrap {
+    let mut wrap = Wrap {
         you: facts.reviewed(wrap.you.clone()),
         ..wrap.clone()
     };
+    let asked = !wrap.you.is_empty();
+    if let Some(id) = r.plan
+        && !wrap.you.iter().any(|y| asks_plan(y, id))
+    {
+        wrap.you.push(approve_plan(id));
+    }
     // A merge, a ship or a close since the wrap-up moves the stage: the wrap-up
     // is from before it.
     let moved = r.firm
@@ -426,9 +454,7 @@ pub fn classify(
     } else {
         wrap.stage.or(r.stage)
     };
-    let side = r
-        .side
-        .filter(|s| *s != WorkSide::AskedYou || wrap.you.is_empty());
+    let side = r.side.filter(|s| *s != WorkSide::AskedYou || !asked);
     let mut line = if moved {
         format!(
             "{} · was: {}",
@@ -445,7 +471,7 @@ pub fn classify(
         line.push_str(" · ");
         line.push_str(m.text());
     }
-    let you = if moved { r.you } else { wrap.you.clone() };
+    let you = if moved { r.you } else { wrap.you };
     Verdict {
         work: Some(Work {
             stage,
@@ -1255,6 +1281,51 @@ mod tests {
             classify(&facts, Some(&it), &[plan(50, false)], None).work,
             None
         );
+    }
+
+    /// Backlog #796: a wrap-up that forgets the plan doesn't hide its approval.
+    #[test]
+    fn a_wrap_up_that_leaves_out_the_plan_still_asks_for_its_approval() {
+        let facts = Facts {
+            prompt_ms: 100,
+            ..clean()
+        };
+        let plan = |at_ms, approved| {
+            [Plan {
+                item: None,
+                id: 18,
+                at_ms,
+                approved,
+            }]
+        };
+        let work = |plans: &[Plan], you: &[&str]| {
+            let wrap = Wrap {
+                you: you.iter().map(|y| (*y).to_owned()).collect(),
+                ..wrap()
+            };
+            classify(&facts, None, plans, Some(&wrap)).work.unwrap()
+        };
+        let asks = "approve plan (doc 18)";
+        let forgot = work(&plan(200, false), &[]);
+        assert_eq!(forgot.you, [asks]);
+        assert_eq!(forgot.line, "you: approve plan (doc 18) · phase 1");
+        assert_eq!(forgot.stage, Some(Stage::Planning));
+        // Beside what it did ask, another doc's approval included.
+        for other in [
+            "pick a name",
+            "approve plan (doc 180)",
+            "approve the mockup",
+        ] {
+            assert_eq!(work(&plan(200, false), &[other]).you, [other, asks]);
+        }
+        // Asked already, in its own words: once.
+        for said in [asks, "read doc #18", "Approve the plan", "review the plan"] {
+            assert_eq!(work(&plan(200, false), &[said]).you, [said]);
+        }
+        // Approved, or answered in the chat since: nothing to ask.
+        for plans in [plan(200, true), plan(50, false)] {
+            assert_eq!(work(&plans, &[]).line, "all clear · phase 1");
+        }
     }
 
     #[test]
