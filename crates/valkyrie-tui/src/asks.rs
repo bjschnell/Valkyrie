@@ -820,6 +820,47 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The row that reads an ask makes `^\\`'s panel too tall for 80x24: the arrows it
+    /// names reach its last rows, and it opens from its top again (backlog #810).
+    #[tokio::test]
+    async fn the_arrows_scroll_the_actions_to_their_last_row() {
+        let dir = dir("actions");
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        app.view = Some(app.new_pane(1));
+        push(&mut app, vec![asks(ITEM, "accept #31", 1)]);
+        let on = json!({"status": "open", "boot": app.boot(), "sessions": [1]});
+        let piece = json!({"status": "open", "boot": app.boot(), "parent": 31});
+        app.items = vec![item(31, "Sort orders", on), item(32, "The page", piece)];
+        let (first, last) = ("read what waits", "find a session");
+        app.on_input(b"\x1c".to_vec()).await;
+        // Shipping asks first, with a row of what it leaves.
+        app.on_input(b"X".to_vec()).await;
+        let drawn = screen(&mut app, 80, 24).join("\n");
+        assert!(drawn.contains("↑↓ more"), "{drawn}");
+        assert!(drawn.contains(first) && !drawn.contains(last), "{drawn}");
+
+        for _ in 0..30 {
+            app.on_input(b"\x1b[B".to_vec()).await;
+        }
+        let drawn = screen(&mut app, 80, 24).join("\n");
+        assert!(drawn.contains(last) && app.tab_mode, "{drawn}");
+        for _ in 0..30 {
+            app.on_input(b"\x1bOA".to_vec()).await;
+        }
+        let drawn = screen(&mut app, 80, 24).join("\n");
+        assert!(drawn.contains(first) && !drawn.contains(last), "{drawn}");
+
+        // Closed while scrolled, it opens from its top; the session got no arrows.
+        app.on_input(b"\x1b[B\x1b[B\x1b[B".to_vec()).await;
+        app.on_input(b"\x1c".to_vec()).await;
+        app.on_input(b"\x1c".to_vec()).await;
+        let drawn = screen(&mut app, 80, 24).join("\n");
+        assert!(drawn.contains("In this session"), "{drawn}");
+        let typed = |m: &&ClientMsg| matches!(m, ClientMsg::Input { .. });
+        assert_eq!(sent.lock().unwrap().iter().filter(typed).count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn it_fits_a_small_terminal() {
         for (w, h) in [(80, 24), (40, 12), (20, 6), (6, 3)] {

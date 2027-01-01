@@ -145,7 +145,7 @@ pub(crate) struct Shown {
     /// The popup's box, and where each of its keys that can be clicked is.
     popup: Rect,
     rows: Vec<(Rect, Vec<u8>)>,
-    /// How far the popup can scroll; 0 when all of it fits.
+    /// How far the popup, or a session's actions, can scroll; 0 when all of it fits.
     pub(crate) over: u16,
 }
 
@@ -297,6 +297,17 @@ fn typed(name: &str) -> Option<Vec<u8>> {
             _ => return None,
         },
     })
+}
+
+/// How many rows `key` scrolls the popup, or a session's actions; 0 for any other key.
+pub(crate) fn scroll_step(key: &[u8]) -> i16 {
+    match key {
+        b"j" | b"\x1b[B" | b"\x1bOB" => 1,
+        b"k" | b"\x1b[A" | b"\x1bOA" => -1,
+        b"\x1b[6~" => 10,
+        b"\x1b[5~" => -10,
+        _ => 0,
+    }
 }
 
 /// The popup: bottom right over `body`, which dims, `top` rows scrolled off. `shown`

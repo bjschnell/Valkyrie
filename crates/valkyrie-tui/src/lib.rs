@@ -509,7 +509,7 @@ struct App {
     kill_armed: Option<SessionId>,
     /// The popup of the keys on this screen is open (`keysheet`), over everything.
     keys_open: bool,
-    /// How far it's scrolled, where it doesn't fit.
+    /// How far it's scrolled, or the panel of a session's actions, where it doesn't fit.
     keys_top: u16,
     /// What the last draw said the screen's keys are, and where it put them.
     shown_keys: keysheet::Shown,
@@ -1658,8 +1658,7 @@ impl App {
             self.beside_keys(&bytes[..i]).await;
             let after = bytes[i + len..].to_vec();
             if action == Action::Tabs {
-                self.tab_mode = true;
-                self.session_ship = None;
+                self.open_actions();
                 return Box::pin(self.tab_keys(&after)).await;
             }
             self.on_direct(action).await;
@@ -1694,8 +1693,7 @@ impl App {
                 }
                 let after = &rest[i + len..];
                 if action == Action::Tabs {
-                    self.tab_mode = true;
-                    self.session_ship = None;
+                    self.open_actions();
                     // Keys typed right after ^\ in the same read belong to the strip.
                     return Box::pin(self.tab_keys(after)).await;
                 }
@@ -1941,6 +1939,21 @@ impl App {
         Some(&self.sessions[self.face(tab)])
     }
 
+    /// The session's actions (`^\\`), from the panel's top, nothing armed.
+    fn open_actions(&mut self) {
+        self.tab_mode = true;
+        self.session_ship = None;
+        self.keys_top = 0;
+    }
+
+    /// Scrolls the keys popup, or the panel of a session's actions, `step` rows.
+    fn scroll_keys_popup(&mut self, step: i16) {
+        let over = self.shown_keys.over;
+        // It may have grown shorter since the last step.
+        let top = self.keys_top.min(over);
+        self.keys_top = top.saturating_add_signed(step).min(over);
+    }
+
     /// Keys in tab mode: one acts on the attached tab, then the keyboard goes back
     /// to the session. Getting around (tabs, home, panes, what needs you) is the
     /// direct keys' (`keys`), so tab mode keeps only what they don't do. Keys after
@@ -2125,7 +2138,7 @@ impl App {
                 }
                 b"q" => self.tab_mode = false,
                 b"\x1b" if whole => self.tab_mode = false,
-                _ => {}
+                _ => self.scroll_keys_popup(keysheet::scroll_step(key)),
             }
         }
         if !keys.is_empty() && self.view.is_some() {
@@ -2852,8 +2865,7 @@ impl App {
         };
         match click {
             BarClick::Action(Action::Tabs) => {
-                self.tab_mode = true;
-                self.session_ship = None;
+                self.open_actions();
             }
             BarClick::Action(action) => self.on_direct(action).await,
             BarClick::Help => self.help = true,
@@ -4476,11 +4488,11 @@ impl App {
             let keys = match input {
                 Input::Mouse(m) => match m.kind {
                     MouseKind::WheelDown => {
-                        self.keys_top = (self.keys_top + 1).min(over);
+                        self.scroll_keys_popup(1);
                         continue;
                     }
                     MouseKind::WheelUp => {
-                        self.keys_top = self.keys_top.saturating_sub(1);
+                        self.scroll_keys_popup(-1);
                         continue;
                     }
                     MouseKind::Press => match self.shown_keys.row_at(m.x, m.y) {
@@ -4498,19 +4510,14 @@ impl App {
                     let key = next_key(&keys);
                     let whole = key.len() == keys.len();
                     let step = match key {
-                        b"\x1b[B" | b"\x1bOB" => 1,
-                        b"\x1b[A" | b"\x1bOA" => -1,
-                        b"j" if !typing => 1,
-                        b"k" if !typing => -1,
-                        b"\x1b[6~" => 10,
-                        b"\x1b[5~" => -10,
-                        _ => 0,
+                        b"j" | b"k" if typing => 0,
+                        _ => keysheet::scroll_step(key),
                     };
                     let closes = self.is_tabs_key(key)
                         || !typing && (matches!(key, b"q" | [0x03]) || key == b"\x1b" && whole);
                     let rest = keys[key.len()..].to_vec();
                     if step != 0 && over > 0 {
-                        self.keys_top = self.keys_top.saturating_add_signed(step).min(over);
+                        self.scroll_keys_popup(step);
                     } else if closes {
                         self.keys_open = false;
                     } else if key == b"?" && !typing {
@@ -4644,8 +4651,9 @@ impl App {
     }
 
     /// `^\`'s panel over a session: what each key does there, then the keys that need
-    /// no `^\` first; the session dims behind (spec: Attached).
-    fn draw_which_key(&self, frame: &mut ratatui::Frame, main: Rect) {
+    /// no `^\` first; the session dims behind (spec: Attached). Says how many rows
+    /// didn't fit.
+    fn draw_which_key(&self, frame: &mut ratatui::Frame, main: Rect) -> u16 {
         let on_item = (self.view.as_ref()).is_some_and(|v| self.open_item_on(v.id).is_some());
         let session = self.view.as_ref().map(|v| v.id);
         let in_feature = session.is_some_and(|s| self.feature_of(s).is_some());
@@ -4703,7 +4711,15 @@ impl App {
             (format!("Without {actions} first"), direct),
         ];
         let ends = [("esc", "back"), ("?", "every key")];
-        keysheet::panel(frame, main, &groups, &ends, 0, self.settings.theme);
+        let (_, _, over) = keysheet::panel(
+            frame,
+            main,
+            &groups,
+            &ends,
+            self.keys_top,
+            self.settings.theme,
+        );
+        over
     }
 
     /// Forgets a pending `g`, and the hint it put up.
@@ -8844,6 +8860,7 @@ impl App {
     /// popup. Says what the top one's keys are.
     fn draw_all(&self, frame: &mut ratatui::Frame) -> keysheet::Shown {
         keysheet::begin(self.settings.keys.get(Action::Tabs).map(Key::label));
+        let mut actions_over = 0;
         {
             let [body, bar] =
                 Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
@@ -8872,7 +8889,7 @@ impl App {
                         self.draw_peek(frame, main, tabs, session);
                     }
                     if self.tab_mode {
-                        self.draw_which_key(frame, main);
+                        actions_over = self.draw_which_key(frame, main);
                     }
                     if let Some(menu) = &self.menu {
                         dim(frame, main, self.settings.theme);
@@ -9003,6 +9020,7 @@ impl App {
             self.draw_switcher(frame);
         }
         let mut shown = keysheet::finish(frame);
+        shown.over = actions_over;
         let t = self.settings.theme;
         if self.help {
             self.draw_help(frame);
@@ -21732,7 +21750,9 @@ mod tests {
                     .collect()
             };
             let sheet = screen(&|frame| app.draw_help(frame));
-            let actions = screen(&|frame| app.draw_which_key(frame, frame.area()));
+            let actions = screen(&|frame| {
+                app.draw_which_key(frame, frame.area());
+            });
             for (screen, want) in [
                 (&sheet, "move · open or attach · back"),
                 (&sheet, "watch a session or stop · Watch: them side by side"),
