@@ -18,7 +18,7 @@ import { heldNote } from "../lib/quota";
 import { answer, answerAll, closeOut, findSession, kill, moveSession, openOrchestrator, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
-import { Chevron, Eye, Gear, Grip, Plus } from "./icons";
+import { Chevron, Eye, Grip, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { base } from "../lib/backlog";
@@ -322,12 +322,6 @@ export function Inbox({
         >
           <Plus />
         </button>
-        {/* A desktop has Settings at the foot of its rail; a phone's tab bar is the four sections. */}
-        {!desktop && (
-          <button className="icon-btn" aria-label="Settings" onClick={() => (location.hash = HASH.settings)}>
-            <Gear />
-          </button>
-        )}
       </header>
       <HomeTabs at={HASH.inbox} />
 

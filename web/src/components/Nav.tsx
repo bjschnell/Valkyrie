@@ -1,16 +1,17 @@
 // One place to move between the app's seven sections (#104, #249, #477, #452, #575, #750):
-// Home, Flow, Backlog, Chat, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
-// desktop as a rail with New at its head and Settings at its foot. The pages
+// Home, Flow, Backlog, Chat, Jobs, Memory and History. A phone gets the first four in a tab bar
+// at the thumb, with the rest and Settings under More (#806); a desktop gets a rail with
+// New at its head and Settings at its foot. The pages
 // inside a section are tabs at the top of it (SectionTabs).
 
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { prefetch } from "../cache";
 import { HASH } from "../lib/routes";
 import { allDocs, decisionCards, pastSessions, supervisorLog, useApp, watchedNow } from "../store";
 import { fetchMemory } from "./DecisionList";
 import { HostButton } from "./Hosts";
 import { useNeedsCount } from "./Attention";
-import { Branches, Bubble, Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
+import { Branches, Bubble, Clock, Dots, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
 import { focusComposer } from "./Composer";
 
 export type NavKey = "inbox" | "flow" | "backlog" | "chat" | "jobs" | "memory" | "history" | "settings";
@@ -35,11 +36,15 @@ const DESTS: Record<NavKey, Dest> = {
   settings: { key: "settings", hash: HASH.settings, label: "Settings", icon: Gear },
 };
 
-/** The seven sections, down the rail and along the phone's tab bar. Jobs (#477)
+/** The seven sections, down the rail. Jobs (#477)
  * are schedules you manage going forward, where History looks back. Chat
  * (#452) is the assistant's, apart from the Inbox's work. Flow (#538) is how what's
  * under way is going, where the Backlog is what to pick up. */
 export const SECTIONS: NavKey[] = ["inbox", "flow", "backlog", "chat", "jobs", "memory", "history"];
+
+/** The phone's tab bar has room for these (#806); its More menu has the others. */
+const BAR: NavKey[] = ["inbox", "flow", "backlog", "chat"];
+const MORE: NavKey[] = [...SECTIONS.filter((k) => !BAR.includes(k)), "settings"];
 
 /** A section's tabs: what each one is called and where it lives. */
 export interface Tab {
@@ -106,7 +111,14 @@ function go(d: Dest) {
   }
 }
 
-function NavButton({ d, at, badge, className }: { d: Dest; at: NavKey | null; badge?: number; className: string }) {
+function NavButton({ d, at, badge, className, onPick }: {
+  d: Dest;
+  at: NavKey | null;
+  badge?: number;
+  className: string;
+  /** Also told of a press, on the page you're on too. */
+  onPick?: () => void;
+}) {
   const Icon = d.icon;
   const here = at === d.key;
   return (
@@ -117,7 +129,10 @@ function NavButton({ d, at, badge, className }: { d: Dest; at: NavKey | null; ba
       title={d.label}
       onPointerEnter={d.warm}
       onPointerDown={d.warm}
-      onClick={() => go(d)}
+      onClick={() => {
+        onPick?.();
+        go(d);
+      }}
     >
       <span className="nav-icon">
         <Icon />
@@ -158,15 +173,108 @@ export function Rail({ at }: { at: NavKey | null }) {
   );
 }
 
-/** The phone's tab bar: exactly the seven sections. Settings is a gear on Home. */
+/** The phone's tab bar: four sections, and More for the others and Settings (#806). */
 export function TabBar({ at }: { at: NavKey | null }) {
   const badges = useBadges();
   return (
     <nav className="tabbar" aria-label="Sections">
-      {SECTIONS.map((k) => (
+      {BAR.map((k) => (
         <NavButton key={k} d={DESTS[k]} at={at} badge={badges[k]} className="tab" />
       ))}
+      <More at={at} />
     </nav>
+  );
+}
+
+/** The tab bar's last button, and the menu it opens above the bar. Its entries are
+ * pages, so it's a list of buttons that More expands, not an ARIA menu of commands.
+ * No badge: what waits on you is counted on Home. */
+function More({ at }: { at: NavKey | null }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  // Opened from the keyboard, the first entry takes it.
+  const byKey = useRef(false);
+
+  useLayoutEffect(() => {
+    if (open && byKey.current) list.current?.querySelector("button")?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    // Before the page's own Esc, which would leave the page too.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      button.current?.focus();
+      close();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("hashchange", close);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("hashchange", close);
+    };
+  }, [open]);
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (!open) return;
+    // The page's plain keys wait while the menu has the keyboard.
+    e.stopPropagation();
+    const all = [...list.current!.querySelectorAll("button")];
+    const i = all.indexOf(document.activeElement as HTMLButtonElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    all.at(to % all.length)!.focus();
+  };
+
+  return (
+    <div
+      className="tab-more"
+      onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        // Tabbed out of it. A tap outside is the scrim's.
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
+      {open && <div className="scrim" onClick={() => setOpen(false)} />}
+      <button
+        ref={button}
+        className="tab"
+        aria-current={at && MORE.includes(at) ? "true" : undefined}
+        aria-expanded={open}
+        aria-controls={open ? "more-menu" : undefined}
+        onClick={(e) => {
+          byKey.current = e.detail === 0;
+          setOpen(!open);
+        }}
+      >
+        <span className="nav-icon">
+          <Dots />
+        </span>
+        <span className="nav-label">More</span>
+      </button>
+      {open && (
+        <ul ref={list} id="more-menu" className="menu more-menu" aria-label="More">
+          {MORE.map((k) => (
+            <li key={k}>
+              <NavButton
+                d={DESTS[k]}
+                at={at}
+                className="more-item"
+                onPick={() => {
+                  button.current?.focus();
+                  setOpen(false);
+                }}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

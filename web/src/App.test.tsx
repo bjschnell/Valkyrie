@@ -786,6 +786,14 @@ describe("the keys that work anywhere", () => {
     expect(page.text()).toContain("No agent needs you · 2 still working");
   });
 
+  it("leave Esc to the phone's More menu while it's open (#806)", async () => {
+    await open({ size: "phone", at: "#/settings" });
+    await page.click("More");
+    await page.press("{Escape}");
+    expect(screen.queryByRole("list", { name: "More" })).toBeNull();
+    expect(page.hash()).toBe("#/settings");
+  });
+
   it("do nothing on a phone", async () => {
     await open({ size: "phone", sessions: [agent(1)], at: "#/settings" });
     await page.press("gb?{Control>}k{/Control}");
