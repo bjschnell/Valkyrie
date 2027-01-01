@@ -456,7 +456,7 @@ mod tests {
         };
         let rows = |by: Running| {
             let running = [by];
-            let mut moves = crate::moves::live(&running);
+            let mut moves = crate::moves::live(&running, std::slice::from_ref(&item));
             moves.extend(crate::moves::drafts(std::slice::from_ref(&item)));
             add(&mut moves, std::slice::from_ref(&item), &running, 7);
             let said = |m: &Move| (m.text.clone(), m.what.clone(), m.from.clone());

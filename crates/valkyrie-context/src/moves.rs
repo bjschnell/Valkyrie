@@ -8,6 +8,7 @@
 use crate::digest::{Run, pr_label};
 use crate::lifecycle::{self, Facts, PrSeen};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use valkyrie_proto::{
     DigestEntry, Door, Item, ItemStatus, Lane, Move, MoveKind, Outcome, Stage, Work, WorkSide,
 };
@@ -104,6 +105,44 @@ fn number_after_hash(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// An item as a `you` writes it: `#12`, or `repo#12` for another repository's.
+struct Named<'a> {
+    repo: Option<&'a str>,
+    number: u32,
+}
+
+/// The first item `text` names. A pull request's or a doc's number is no item's:
+/// "ship it once PR #12 is in".
+fn item_in(text: &str) -> Option<Named<'_>> {
+    text.match_indices('#').find_map(|(at, _)| {
+        let number = number_after_hash(&text[at..])?;
+        let before = &text[..at];
+        let repo = before
+            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .next()
+            .filter(|r| !r.is_empty());
+        let word = before.split_whitespace().next_back().unwrap_or_default();
+        let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let other = ["pr", "request", "doc"];
+        (!other.iter().any(|o| word.eq_ignore_ascii_case(o))).then_some(Named { repo, number })
+    })
+}
+
+/// The item `named` is, for a session in the repository `here`. `None` when there's
+/// none, or its repository's name is two's.
+fn find_item<'a>(named: &Named, here: Option<&Path>, items: &'a [Item]) -> Option<&'a Item> {
+    let mut found = items
+        .iter()
+        .filter(|i| i.number == named.number)
+        .filter(|i| match named.repo {
+            None => i.project.as_deref() == here,
+            Some(name) => (i.project.as_deref())
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == name),
+        });
+    found.next().filter(|_| found.next().is_none())
+}
+
 /// The doc a `you` names: "approve plan (doc 15)".
 fn doc_in(text: &str) -> Option<u32> {
     let lower = text.to_lowercase();
@@ -136,11 +175,32 @@ struct Said {
     door: Door,
     /// What makes two sessions' moves the same move.
     same: String,
+    /// What it's about, where that isn't what its session is on.
+    what: Option<String>,
+}
+
+impl Said {
+    /// A move on `item`. By id: two repositories each have a #12.
+    fn on(kind: MoveKind, text: String, item: &Item) -> Said {
+        Said {
+            kind,
+            text,
+            door: Door::Item { id: item.id },
+            same: format!("item {}", item.id),
+            what: None,
+        }
+    }
+
+    /// Whether it's about another item than `own`.
+    fn elsewhere(&self, own: Option<&Item>) -> bool {
+        matches!(self.door, Door::Item { id } if own.is_none_or(|i| i.id != id))
+    }
 }
 
 /// What kind of move a `you` is, what it opens, and what makes it the same as
 /// another session's.
-fn read_you(you: &str, e: &DigestEntry, item: Option<&Item>) -> Said {
+fn read_you(you: &str, s: &Source) -> Said {
+    let (e, item) = (s.entry, s.item);
     let text = you.trim().to_owned();
     let lower = text.to_lowercase();
     let entry = e.door();
@@ -149,6 +209,7 @@ fn read_you(you: &str, e: &DigestEntry, item: Option<&Item>) -> Said {
         text: text.clone(),
         door,
         same,
+        what: None,
     };
     if lower.starts_with("answer") || lower.starts_with("reply") {
         return said(MoveKind::Answer, entry, format!("{}\u{0}{lower}", e.key));
@@ -179,9 +240,19 @@ fn read_you(you: &str, e: &DigestEntry, item: Option<&Item>) -> Said {
             ),
         };
     }
-    let item_door = |kind| match item {
-        Some(i) => said(kind, Door::Item { id: i.id }, format!("#{}", i.number)),
-        None => said(kind, entry.clone(), lower.clone()),
+    // The item it names, the session's own only when it names none: one that isn't
+    // found opens the session, never another item.
+    let item_door = |kind| {
+        let on = match item_in(&text) {
+            Some(named) => find_item(&named, s.repo, s.items),
+            None => item,
+        };
+        let Some(on) = on else {
+            return said(kind, entry.clone(), lower.clone());
+        };
+        let mut it = Said::on(kind, text.clone(), on);
+        it.what = it.elsewhere(item).then(|| on.title.clone());
+        it
     };
     if lower.starts_with("ship") {
         return item_door(MoveKind::Ship);
@@ -195,7 +266,8 @@ fn read_you(you: &str, e: &DigestEntry, item: Option<&Item>) -> Said {
 /// What one session leaves on you, the facts winning over its wrap-up: a merge
 /// of a PR that's since merged is a ship; once shipped, nothing; red CI that
 /// ci-fix gave up on is yours to fix, not to merge.
-fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: bool) -> Vec<Said> {
+fn of_entry(s: &Source) -> Vec<Said> {
+    let (e, item, live, busy) = (s.entry, s.item, s.live, s.busy);
     let mut out = Vec::new();
     if busy {
         out.extend(waiting(live));
@@ -208,14 +280,18 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
                 text: format!("answer: {}", asked(what)),
                 door: e.door(),
                 same: format!("{}\u{0}prompt", e.key),
+                what: None,
             });
         }
         return out;
     }
     let stage = e.work.as_ref().and_then(|w| w.stage);
     if let Some(w) = e.work.as_ref().filter(|_| !live.is_some_and(|l| l.led)) {
-        out.extend(w.you.iter().map(|y| read_you(y, e, item)));
+        out.extend(w.you.iter().map(|y| read_you(y, s)));
     }
+    // Shipped or dropped since: nothing is left to do on it.
+    let closed = |id| s.items.iter().any(|i| i.id == id && i.closed());
+    out.retain(|s| !matches!(s.door, Door::Item { id } if closed(id)));
     // A session that ended can't be answered or told anything: its line says
     // what it was waiting on, with a resume. What's left on a PR, a plan doc or
     // an item still is yours.
@@ -228,7 +304,7 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
         out.retain(|s| !matches!(s.kind, MoveKind::Merge | MoveKind::FixCi));
     }
     if shipped {
-        out.retain(|s| !matches!(s.kind, MoveKind::Ship | MoveKind::Accept));
+        out.retain(|s| !matches!(s.kind, MoveKind::Ship | MoveKind::Accept) || s.elsewhere(item));
         out.extend(waiting(live));
         return out;
     }
@@ -243,28 +319,23 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
             },
             door: e.door(),
             same: on.unwrap_or_else(|| e.key.clone()),
+            what: None,
         });
     }
     if let Some(i) = item {
-        let has = |out: &[Said], k| out.iter().any(|s| s.kind == k);
+        let has = |out: &[Said], k| out.iter().any(|s| s.kind == k && !s.elsewhere(item));
         if stage == Some(Stage::Merged) && !has(&out, MoveKind::Ship) {
-            out.push(Said {
-                kind: MoveKind::Ship,
-                text: format!("ship #{}", i.number),
-                door: Door::Item { id: i.id },
-                same: format!("#{}", i.number),
-            });
+            out.push(Said::on(MoveKind::Ship, format!("ship #{}", i.number), i));
         }
         if i.status == ItemStatus::Proposed
             && !has(&out, MoveKind::Ship)
             && !has(&out, MoveKind::Accept)
         {
-            out.push(Said {
-                kind: MoveKind::Accept,
-                text: format!("accept #{}", i.number),
-                door: Door::Item { id: i.id },
-                same: format!("#{}", i.number),
-            });
+            out.push(Said::on(
+                MoveKind::Accept,
+                format!("accept #{}", i.number),
+                i,
+            ));
         }
     }
     out.extend(waiting(live));
@@ -281,6 +352,7 @@ fn waiting(live: Option<&Live>) -> Vec<Said> {
             text: format!("merge {}", pr_label(url)),
             door: Door::Pr { url: url.clone() },
             same: pr_label(url),
+            what: None,
         })
         .collect()
 }
@@ -290,6 +362,9 @@ fn waiting(live: Option<&Live>) -> Vec<Said> {
 pub struct Source<'a> {
     pub entry: &'a DigestEntry,
     pub item: Option<&'a Item>,
+    /// The backlog, and the repository the session is in: what a `#12` it wrote means.
+    pub items: &'a [Item],
+    pub repo: Option<&'a Path>,
     pub live: Option<&'a Live>,
     pub busy: bool,
 }
@@ -301,8 +376,9 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
     for s in sources {
         let e = s.entry;
         let marks = e.work.as_ref().map(|w| w.marks.clone()).unwrap_or_default();
-        for said in of_entry(e, s.item, s.live, s.busy) {
+        for said in of_entry(s) {
             let same = format!("{:?}\u{0}{}", said.kind, said.same);
+            let what = said.what.unwrap_or_else(|| e.what.clone());
             match out.iter_mut().find(|(k, _)| *k == same) {
                 Some((_, m)) => {
                     if !m.from.contains(&e.key) {
@@ -318,7 +394,7 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                     if newer {
                         m.from.retain(|k| *k != e.key);
                         m.from.insert(0, e.key.clone());
-                        m.what = e.what.clone();
+                        m.what = what;
                         // The newest session is the one to open, unless the move
                         // opens a PR, doc or item.
                         if matches!(m.door, Door::Session { .. } | Door::Resume { .. }) {
@@ -331,7 +407,7 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                     Move {
                         kind: said.kind,
                         text: said.text,
-                        what: e.what.clone(),
+                        what,
                         door: said.door,
                         quiet: false,
                         from: vec![e.key.clone()],
@@ -390,6 +466,8 @@ pub struct Running {
     /// Its pull request, as last read.
     pub pr: Option<String>,
     pub item: Option<Item>,
+    /// The repository it's in, `None` outside git.
+    pub repo: Option<PathBuf>,
     pub live: Live,
     /// When its state last changed (ms).
     pub last_ms: u64,
@@ -399,7 +477,7 @@ pub struct Running {
 /// the digest's moves, from the live sessions only. A mid-turn session is the
 /// agent's move (a prompt it waits at is in the queue already), and a red PR is
 /// a ci-fix flag in the queue, so neither is a move here.
-pub fn live(running: &[Running]) -> Vec<Move> {
+pub fn live(running: &[Running], items: &[Item]) -> Vec<Move> {
     let entries: Vec<DigestEntry> = running
         .iter()
         .map(|r| DigestEntry {
@@ -431,6 +509,8 @@ pub fn live(running: &[Running]) -> Vec<Move> {
         .map(|(entry, r)| Source {
             entry,
             item: r.item.as_ref(),
+            items,
+            repo: r.repo.as_deref(),
             live: Some(&r.live),
             busy: r.busy,
         })
@@ -607,6 +687,8 @@ mod tests {
         Source {
             entry: e,
             item: None,
+            items: &[],
+            repo: None,
             live: None,
             busy: false,
         }
@@ -683,6 +765,89 @@ mod tests {
         );
     }
 
+    /// Backlog #789.
+    #[test]
+    fn accept_and_ship_open_the_item_they_name() {
+        let of = |id: u32, number: u32, repo: &str| Item {
+            id,
+            number,
+            title: format!("t{id}"),
+            project: Some(repo.into()),
+            ..item(ItemStatus::Proposed)
+        };
+        let mut items = [
+            of(1, 5, "/r/app"),
+            of(2, 12, "/r/app"),
+            of(3, 12, "/r/web"),
+            of(4, 7, "/r/web"),
+        ];
+        items[0].status = ItemStatus::Open;
+        let mut e = entry("a", 10);
+        let mut doors = |items: &[Item], you: &str| {
+            e.work = Some(work(None, &[you]));
+            let s = Source {
+                item: Some(&items[0]),
+                items,
+                repo: Some(Path::new("/r/app")),
+                ..src(&e)
+            };
+            let got = moves(&[s]);
+            got.into_iter().map(|m| m.door).collect::<Vec<_>>()
+        };
+        let at = |id| [Door::Item { id }];
+        for (you, id) in [
+            ("accept #12", 2),
+            ("Ship #12 once CI is green", 2),
+            ("accept web#12", 3),
+            ("accept (web#7)", 4),
+            ("accept #5", 1),
+            ("accept it", 1),
+            ("ship it", 1),
+            // Not an item's number.
+            ("ship it after PR #12", 1),
+            ("ship it, pull request #12 is in", 1),
+            ("ship #12 after PR #5", 2),
+        ] {
+            assert_eq!(doors(&items, you), at(id), "{you}");
+        }
+        // One it can't find opens the session, not another item.
+        for you in ["accept #99", "accept api#12"] {
+            assert_eq!(doors(&items, you), [Door::Session { id: 1 }], "{you}");
+        }
+        // Its own shipped leaves the other to accept, and its own unaccepted is asked too.
+        items[0].status = ItemStatus::Shipped;
+        assert_eq!(doors(&items, "accept #12"), at(2));
+        items[0].status = ItemStatus::Proposed;
+        let both = [Door::Item { id: 2 }, Door::Item { id: 1 }];
+        assert_eq!(doors(&items, "accept #12"), both);
+        // Accepting one that's done would reopen it.
+        items[0].status = ItemStatus::Open;
+        items[1].status = ItemStatus::Shipped;
+        assert_eq!(doors(&items, "accept #12"), []);
+    }
+
+    #[test]
+    fn two_repositories_items_of_one_number_are_two_moves() {
+        let of = |id: u32, repo: &str| Item {
+            id,
+            number: 12,
+            project: Some(repo.into()),
+            ..item(ItemStatus::Proposed)
+        };
+        let items = [of(2, "/r/app"), of(3, "/r/web")];
+        let (mut a, mut b) = (entry("a", 10), entry("b", 20));
+        a.work = Some(work(None, &["accept #12"]));
+        b.work = Some(work(None, &["accept #12"]));
+        let on = |e, repo| Source {
+            items: &items,
+            repo: Some(Path::new(repo)),
+            ..src(e)
+        };
+        let got = moves(&[on(&a, "/r/app"), on(&b, "/r/web")]);
+        let doors: Vec<_> = got.iter().map(|m| m.door.clone()).collect();
+        assert_eq!(doors, [Door::Item { id: 2 }, Door::Item { id: 3 }]);
+    }
+
     #[test]
     fn two_sessions_saying_the_same_move_are_one_naming_both() {
         let mut a = entry("a", 10);
@@ -707,6 +872,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: Some(&open),
+            items: &[],
+            repo: None,
             live: None,
             busy: false,
         };
@@ -721,6 +888,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: Some(&shipped),
+            items: &[],
+            repo: None,
             live: None,
             busy: false,
         };
@@ -743,6 +912,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: None,
+            items: &[],
+            repo: None,
             live: Some(&live),
             busy: false,
         };
@@ -765,6 +936,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: Some(&proposed),
+            items: &[],
+            repo: None,
             live: None,
             busy: false,
         };
@@ -780,6 +953,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: None,
+            items: &[],
+            repo: None,
             live: None,
             busy: true,
         };
@@ -789,6 +964,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: None,
+            items: &[],
+            repo: None,
             live: None,
             busy: true,
         };
@@ -799,6 +976,8 @@ mod tests {
         let s = Source {
             entry: &e,
             item: None,
+            items: &[],
+            repo: None,
             live: None,
             busy: true,
         };
@@ -877,6 +1056,7 @@ mod tests {
             busy,
             pr: Some(PR.into()),
             item: None,
+            repo: None,
             live: Live {
                 work: Some(work),
                 fix_ci: false,
@@ -890,18 +1070,21 @@ mod tests {
     #[test]
     fn what_a_piece_asks_its_orchestrator_is_no_move_but_shipping_it_is() {
         let mut asks = running(1, false, work(None, &["answer: go ahead?", "merge PR #12"]));
-        assert_eq!(live(std::slice::from_ref(&asks)).len(), 2);
+        assert_eq!(live(std::slice::from_ref(&asks), &[]).len(), 2);
         asks.live.led = true;
-        assert!(live(std::slice::from_ref(&asks)).is_empty());
+        assert!(live(std::slice::from_ref(&asks), &[]).is_empty());
         asks.item = Some(item(ItemStatus::Open));
         asks.live.work = Some(work(Some(Stage::Merged), &[]));
-        assert_eq!(live(&[asks])[0].kind, MoveKind::Ship);
+        assert_eq!(live(&[asks], &[])[0].kind, MoveKind::Ship);
     }
 
     #[test]
     fn the_inbox_lists_what_finished_sessions_leave_on_you_and_nothing_mid_turn() {
         let merge = work(Some(Stage::YourReview), &["merge PR #12"]);
-        let got = live(&[running(1, false, merge.clone()), running(2, true, merge)]);
+        let got = live(
+            &[running(1, false, merge.clone()), running(2, true, merge)],
+            &[],
+        );
         assert_eq!(got.len(), 1);
         assert_eq!(
             (got[0].kind, &got[0].door, &got[0].from),
@@ -913,7 +1096,7 @@ mod tests {
         );
         // Waiting on CI, or all clear: nothing on you.
         let ci = work(Some(Stage::InPr), &[]);
-        assert!(live(&[running(3, false, ci)]).is_empty());
+        assert!(live(&[running(3, false, ci)], &[]).is_empty());
     }
 
     #[test]
@@ -926,7 +1109,7 @@ mod tests {
             (i.id, i.number) = (41, 359);
             i
         });
-        let got = live(&[a, b]);
+        let got = live(&[a, b], &[]);
         let said: Vec<_> = got.iter().map(|m| (m.kind, m.text.as_str())).collect();
         assert_eq!(
             said,
@@ -942,7 +1125,7 @@ mod tests {
     fn red_ci_is_the_queue_s_flag_not_a_move() {
         let mut r = running(1, false, work(Some(Stage::InPr), &["merge PR #12"]));
         r.live.fix_ci = true;
-        assert!(live(&[r]).is_empty());
+        assert!(live(&[r], &[]).is_empty());
     }
 
     /// A session that took the next piece while its PR waits on review (#366):
@@ -953,7 +1136,7 @@ mod tests {
         let mut r = running(1, true, work(Some(Stage::Building), &[]));
         r.pr = None;
         r.live.waiting = vec![other.into()];
-        let got = live(&[r.clone()]);
+        let got = live(&[r.clone()], &[]);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].kind, MoveKind::Merge);
         assert_eq!(got[0].text, "merge PR #30");
@@ -962,7 +1145,7 @@ mod tests {
         r.busy = false;
         r.pr = Some(PR.into());
         r.live.work = Some(work(Some(Stage::YourReview), &["merge PR #12"]));
-        let got: Vec<String> = live(&[r]).into_iter().map(|m| m.text).collect();
+        let got: Vec<String> = live(&[r], &[]).into_iter().map(|m| m.text).collect();
         assert_eq!(got, ["merge PR #12", "merge PR #30"]);
     }
 }

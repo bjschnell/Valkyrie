@@ -717,6 +717,8 @@ impl Registry {
                     busy: !matches!(info.status.state, S::ReviewReady | S::Idle),
                     pr: s.pr_url(),
                     item,
+                    repo: valkyrie_context::project::in_git(&info.cwd)
+                        .then(|| valkyrie_context::project::root(&info.cwd)),
                     live: Live {
                         work: info.work,
                         fix_ci,
@@ -727,7 +729,7 @@ impl Registry {
                 }
             })
             .collect();
-        let mut moves = valkyrie_context::moves::live(&running);
+        let mut moves = valkyrie_context::moves::live(&running, &items);
         // Merged with pieces open, it ships by itself after them.
         moves.retain(|m| match m.door {
             valkyrie_proto::Door::Item { id } if m.kind == valkyrie_proto::MoveKind::Ship => {

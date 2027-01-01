@@ -697,6 +697,16 @@ pub fn repo_of(run: &Run, item: Option<&Item>, roots: &[PathBuf]) -> String {
     }
 }
 
+/// The root of the repository a run worked in, as its items keep it (`Item::project`).
+fn root_of(run: &Run, item: Option<&Item>) -> Option<PathBuf> {
+    if let Some(c) = cwd_of(run).filter(|c| c.exists()) {
+        return project::in_git(c).then(|| project::root(c));
+    }
+    run.repo
+        .clone()
+        .or_else(|| item.and_then(|i| i.project.clone()))
+}
+
 pub(crate) fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
@@ -756,7 +766,7 @@ pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Mo
             .filter(|i| i.status == ItemStatus::Shipped)
             .filter_map(|i| i.pr.clone()),
     );
-    let mut out: Vec<(DigestEntry, Option<&Item>, bool)> = runs
+    let mut out: Vec<(DigestEntry, Option<&Item>, Option<PathBuf>, bool)> = runs
         .iter()
         .filter_map(|run| {
             let first_ms = run.first_ms?;
@@ -804,6 +814,7 @@ pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Mo
                     job: run.job.clone(),
                 },
                 item,
+                root_of(run, item),
                 busy,
             ))
         })
@@ -816,9 +827,11 @@ pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Mo
     });
     let sources: Vec<moves::Source> = out
         .iter()
-        .map(|(e, item, busy)| moves::Source {
+        .map(|(e, item, root, busy)| moves::Source {
             entry: e,
             item: *item,
+            items: known.items,
+            repo: root.as_deref(),
             live: known.works.get(&e.key).filter(|_| e.session.is_some()),
             busy: *busy,
         })
