@@ -111,9 +111,42 @@ struct Named<'a> {
     number: u32,
 }
 
-/// The first item `text` names. A pull request's or a doc's number is no item's:
-/// "ship it once PR #12 is in".
+/// What else an agent numbers and you accept: a decision, by any of its kinds, or a doc.
+const RECORDS: [&str; 19] = [
+    "decision",
+    "decisions",
+    "skill",
+    "skills",
+    "constraint",
+    "constraints",
+    "gotcha",
+    "gotchas",
+    "pattern",
+    "patterns",
+    "policy",
+    "policies",
+    "habit",
+    "habits",
+    "proposal",
+    "proposals",
+    "doc",
+    "docs",
+    "document",
+];
+
+/// A pull request, as a `you` writes it.
+const PULLS: [&str; 4] = ["pr", "prs", "request", "requests"];
+
+fn is_any(word: &str, of: &[&str]) -> bool {
+    of.iter().any(|o| word.eq_ignore_ascii_case(o))
+}
+
+/// The first item `text` names. A pull request's, a decision's or a doc's number is
+/// no item's ("ship it once PR #12 is in"), nor are the ones listed after it
+/// ("decisions #142 and #143").
 fn item_in(text: &str) -> Option<Named<'_>> {
+    // Where the last number that's no item's ended.
+    let mut list = None;
     text.match_indices('#').find_map(|(at, _)| {
         let number = number_after_hash(&text[at..])?;
         let before = &text[..at];
@@ -123,9 +156,41 @@ fn item_in(text: &str) -> Option<Named<'_>> {
             .filter(|r| !r.is_empty());
         let word = before.split_whitespace().next_back().unwrap_or_default();
         let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
-        let other = ["pr", "request", "doc"];
-        (!other.iter().any(|o| word.eq_ignore_ascii_case(o))).then_some(Named { repo, number })
+        let listed = list.is_some_and(|end: usize| {
+            text[end..at]
+                .split([' ', ','])
+                .all(|w| w.is_empty() || is_any(w, &["and", "or", "&"]))
+        });
+        if listed || is_any(word, &PULLS) || is_any(word, &RECORDS) {
+            let digits = text[at + 1..].bytes().take_while(u8::is_ascii_digit);
+            list = Some(at + 1 + digits.count());
+            return None;
+        }
+        Some(Named { repo, number })
     })
+}
+
+/// Whether what an `accept …` accepts is a decision or a doc: it names one by number
+/// before any item. "accept it, as decision #4 says" accepts the session's item.
+fn accepts_record(you: &str) -> bool {
+    let words = you
+        .split_whitespace()
+        .map(|w| w.trim_matches(['(', ')', ',', '.', ';', ':']));
+    let mut before = "";
+    for word in words {
+        if before.eq_ignore_ascii_case("accept") && word.eq_ignore_ascii_case("it") {
+            return false;
+        }
+        let number = word.strip_prefix('#').unwrap_or(word);
+        if number.starts_with(|c: char| c.is_ascii_digit()) && is_any(before, &RECORDS) {
+            return true;
+        }
+        if word.contains('#') && !is_any(before, &PULLS) {
+            return false;
+        }
+        before = word;
+    }
+    false
 }
 
 /// The item `named` is, for a session in the repository `here`. `None` when there's
@@ -177,6 +242,8 @@ struct Said {
     same: String,
     /// What it's about, where that isn't what its session is on.
     what: Option<String>,
+    /// It accepts a decision or a doc, not the item its session is on.
+    record: bool,
 }
 
 impl Said {
@@ -188,12 +255,13 @@ impl Said {
             door: Door::Item { id: item.id },
             same: format!("item {}", item.id),
             what: None,
+            record: false,
         }
     }
 
-    /// Whether it's about another item than `own`.
+    /// Whether it's about something else than the item `own`.
     fn elsewhere(&self, own: Option<&Item>) -> bool {
-        matches!(self.door, Door::Item { id } if own.is_none_or(|i| i.id != id))
+        self.record || matches!(self.door, Door::Item { id } if own.is_none_or(|i| i.id != id))
     }
 }
 
@@ -210,6 +278,7 @@ fn read_you(you: &str, s: &Source) -> Said {
         door,
         same,
         what: None,
+        record: false,
     };
     if lower.starts_with("answer") || lower.starts_with("reply") {
         return said(MoveKind::Answer, entry, format!("{}\u{0}{lower}", e.key));
@@ -258,6 +327,12 @@ fn read_you(you: &str, s: &Source) -> Said {
         return item_door(MoveKind::Ship);
     }
     if lower.starts_with("accept") {
+        // No door opens a decision: its session does, never an item to accept.
+        if accepts_record(&text) {
+            let mut it = said(MoveKind::Accept, entry, lower.clone());
+            it.record = true;
+            return it;
+        }
         return item_door(MoveKind::Accept);
     }
     said(MoveKind::Other, entry, lower.clone())
@@ -319,6 +394,7 @@ fn of_entry(s: &Source) -> Vec<Said> {
                 door: e.door(),
                 same: format!("{}\u{0}prompt", e.key),
                 what: None,
+                record: false,
             });
         }
         return out;
@@ -359,6 +435,7 @@ fn of_entry(s: &Source) -> Vec<Said> {
             door: e.door(),
             same: on.unwrap_or_else(|| e.key.clone()),
             what: None,
+            record: false,
         });
     }
     if let Some(i) = item {
@@ -392,6 +469,7 @@ fn waiting(live: Option<&Live>) -> Vec<Said> {
             door: Door::Pr { url: url.clone() },
             same: pr_label(url),
             what: None,
+            record: false,
         })
         .collect()
 }
@@ -863,6 +941,71 @@ mod tests {
         items[0].status = ItemStatus::Open;
         items[1].status = ItemStatus::Shipped;
         assert_eq!(doors(&items, "accept #12"), []);
+    }
+
+    /// Backlog #809: a decision's number is no item's, and accepting one accepts no item.
+    #[test]
+    fn accepting_a_decision_opens_its_session_not_the_item_of_that_number() {
+        let of = |id: u32, number: u32, status| Item {
+            id,
+            number,
+            project: Some("/r/app".into()),
+            ..item(status)
+        };
+        let mut items = [
+            of(1, 5, ItemStatus::Open),
+            of(2, 12, ItemStatus::Proposed),
+            of(3, 13, ItemStatus::Proposed),
+        ];
+        let mut e = entry("a", 10);
+        let mut doors = |items: &[Item], you: &str| {
+            e.work = Some(work(None, &[you]));
+            let s = Source {
+                item: Some(&items[0]),
+                items,
+                repo: Some(Path::new("/r/app")),
+                ..src(&e)
+            };
+            let got = moves(&[s]);
+            got.into_iter().map(|m| m.door).collect::<Vec<_>>()
+        };
+        let session = Door::Session { id: 1 };
+        let decisions = [
+            "accept decision #12",
+            "Accept Decision #12.",
+            "accept decision 12",
+            "accept decision #99",
+            "accept decisions #12 and #13 after the merge",
+            "accept decisions #99, #12 & #13",
+            "accept decision #99 (retires #12)",
+            "accept decision #99; answer #12's question",
+            "accept the skill #12",
+            "accept constraint #12",
+        ];
+        for you in decisions {
+            assert_eq!(doors(&items, you), std::slice::from_ref(&session), "{you}");
+        }
+        for (you, id) in [
+            ("accept #12 and decision #13", 2),
+            ("accept the skill picker #12", 2),
+            ("accept #12 once PRs #5 and #13 are in", 2),
+            ("accept it, as decision #12 says", 1),
+            ("ship it, decision #12 is accepted", 1),
+            ("ship it after PRs #12 and #13", 1),
+            ("ship it once decisions #12 and #13 are accepted", 1),
+        ] {
+            assert_eq!(doors(&items, you), [Door::Item { id }], "{you}");
+        }
+        // Its own item shipped leaves the decision to accept, and its own unaccepted
+        // is asked too.
+        items[0].status = ItemStatus::Shipped;
+        assert_eq!(
+            doors(&items, "accept decision #12"),
+            std::slice::from_ref(&session)
+        );
+        items[0].status = ItemStatus::Proposed;
+        let both = [session, Door::Item { id: 1 }];
+        assert_eq!(doors(&items, "accept decision #12"), both);
     }
 
     /// Backlog #798: accepted, an item waits on nobody to accept it. What else is
