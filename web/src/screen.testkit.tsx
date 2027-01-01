@@ -26,11 +26,11 @@ export const grid = (lines: string[]) => ({
   cursor: { x: 0, y: 0, visible: true, shape: "block" }, modes: {}, title: null,
 });
 
-/** Enter picking the word an input method is composing, as Chrome and Firefox
- * report it and then as Safari does. */
-export const pickWord = (field: Element) => {
-  fireEvent.keyDown(field, { key: "Enter", isComposing: true });
-  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+/** Enter picking the word an input method is composing, or Escape dropping it, as
+ * Chrome and Firefox report it and then as Safari does. */
+export const pickWord = (field: Element, key: "Enter" | "Escape" = "Enter") => {
+  fireEvent.keyDown(field, { key, isComposing: true });
+  fireEvent.keyDown(field, { key, keyCode: 229 });
 };
 
 /** A window, by its width; a phone's has no mouse. */

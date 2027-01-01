@@ -520,7 +520,7 @@ function HostChatSettings({ host }: { host: string }) {
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   const enter = (f: () => void) => (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !composing(e)) {
       e.preventDefault();
       f();
     }
