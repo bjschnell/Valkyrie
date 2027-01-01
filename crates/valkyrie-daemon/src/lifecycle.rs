@@ -72,7 +72,7 @@ impl Registry {
             .filter(|d| d.kind == DocKind::Plan && d.id > 0)
             .map(|d| Plan {
                 id: d.id,
-                at_ms: valkyrie_context::docs::parse_rfc3339(&d.created).unwrap_or(0) * 1000,
+                at_ms: valkyrie_context::docs::revised_at(&d) * 1000,
                 approved: docs.approved(d.id),
                 item: d.item,
             })

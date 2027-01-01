@@ -763,7 +763,8 @@ impl Docs {
         self.keep(front.id, old, now)?;
         let mut line = vec![author.by.clone()];
         line.extend(author.session.clone());
-        line.extend(what.map(str::to_owned));
+        let ticked = author.by != "human" && only_ticked(Front::parse(old).1, body);
+        line.extend(what.or(ticked.then_some(TICKED)).map(str::to_owned));
         line.push(rfc3339(now));
         front.edited.push(line.join(", "));
         if let Some(title) = title {
@@ -1176,16 +1177,7 @@ impl Front {
     /// When an agent last wrote or edited it, in seconds; 0 if only people have.
     /// What makes a doc unread: the user's own saves in Obsidian don't.
     fn agent_at(&self) -> u64 {
-        let agent = |by: &str| !by.is_empty() && by != "human";
-        let wrote = agent(&self.by)
-            .then(|| parse_rfc3339(&self.created))
-            .flatten();
-        // Each edit is "by, session, when" or "by, when".
-        let edits = self.edited.iter().filter_map(|e| {
-            let by = e.split(',').next()?.trim();
-            agent(by).then(|| parse_rfc3339(e.rsplit(',').next()?))?
-        });
-        wrote.into_iter().chain(edits).max().unwrap_or(0)
+        agent_at(&self.by, &self.created, &self.edited, |_| true)
     }
 
     /// For a file with no front matter: its name is its title.
@@ -1305,6 +1297,56 @@ impl Front {
             }
         }
         (Some(front), body.strip_prefix('\n').unwrap_or(body))
+    }
+}
+
+/// What an `edited` line says of an agent's edit that only ticked steps off.
+const TICKED: &str = "ticked steps off";
+
+/// When an agent last wrote a doc or made an edit `counts` takes, in seconds; 0 if
+/// none did. Each edit is "by, when", with the session and what it did between
+/// them when known.
+fn agent_at(by: &str, created: &str, edited: &[String], counts: impl Fn(&str) -> bool) -> u64 {
+    let agent = |by: &str| !by.is_empty() && by != "human";
+    let wrote = agent(by).then(|| parse_rfc3339(created)).flatten();
+    let edits = edited.iter().filter(|e| counts(e)).filter_map(|e| {
+        let by = e.split(',').next()?.trim();
+        agent(by).then(|| parse_rfc3339(e.rsplit(',').next()?))?
+    });
+    wrote.into_iter().chain(edits).max().unwrap_or(0)
+}
+
+/// When an agent last changed what `doc` says, in seconds: written or edited, but
+/// not for ticking its steps off, which leaves a plan as the user read it
+/// (backlog #774).
+pub fn revised_at(doc: &Doc) -> u64 {
+    agent_at(&doc.by, &doc.created, &doc.edited, |e| {
+        e.rsplit(", ").nth(1) != Some(TICKED)
+    })
+}
+
+/// Whether two bodies differ only in which task-list boxes are ticked.
+fn only_ticked(old: &str, new: &str) -> bool {
+    let (old, new) = (old.trim(), new.trim());
+    old != new && old.lines().map(unticked).eq(new.lines().map(unticked))
+}
+
+/// A line around its task-list box (`- [x] `, `1. [ ] `), if it has one.
+fn unticked(line: &str) -> (&str, Option<&str>) {
+    let Some((marker, rest)) = line.split_once('[') else {
+        return (line, None);
+    };
+    let bullet = marker.trim();
+    let listed = matches!(bullet, "-" | "*" | "+")
+        || bullet
+            .strip_suffix(['.', ')'])
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    match [" ] ", "x] ", "X] "]
+        .iter()
+        .find_map(|b| rest.strip_prefix(b))
+    {
+        Some(step) if listed => (marker, Some(step)),
+        _ => (line, None),
     }
 }
 
@@ -1653,6 +1695,28 @@ mod tests {
         std::fs::write(root.join("notes.txt"), "x").unwrap();
         assert_eq!(f.docs.key_at(&root.join("notes.txt")), None);
         assert_eq!(f.docs.key_at(Path::new("relative/x.md")), None);
+    }
+
+    #[test]
+    fn only_a_ticked_box_is_a_tick() {
+        let plan = "# Plan\n\n- [ ] one\n  1. [ ] two\n";
+        for ticked in [
+            "# Plan\n\n- [x] one\n  1. [ ] two\n",
+            "# Plan\n\n- [X] one\n  1. [x] two",
+        ] {
+            assert!(only_ticked(plan, ticked), "{ticked}");
+            assert!(only_ticked(ticked, plan), "{ticked}");
+        }
+        for revised in [
+            plan,
+            "# Plan\n\n- [x] one, smaller\n  1. [ ] two\n",
+            "# Plan\n\n- [x] one\n",
+            "# Plan\n\n- [x] one\n  1. [ ] two\n- [ ] three\n",
+            "# Plan\n\n- one\n  1. [ ] two\n",
+        ] {
+            assert!(!only_ticked(plan, revised), "{revised}");
+        }
+        assert!(!only_ticked("set a[ ] = 1", "set a[x] = 1"), "not a box");
     }
 
     #[test]

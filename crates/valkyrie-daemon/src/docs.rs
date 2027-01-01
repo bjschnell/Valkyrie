@@ -154,6 +154,8 @@ impl Registry {
         if let Err(e) = self.docs.locked().agent_knows(&doc, known) {
             tracing::warn!(id, "doc edit: {e:#}");
         }
+        // A revised plan waits on the user again (backlog #774).
+        self.reclassify_all();
         Ok(Reply::Doc { doc: Box::new(doc) })
     }
 
@@ -716,6 +718,110 @@ mod tests {
         let plans = registry.plans_of(&session);
         let approved = |id| plans.iter().find(|p| p.id == id).unwrap().approved;
         assert!(approved(1) && !approved(2));
+
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #774: a plan revised after the user's reply waits on them again, by
+    /// either way an agent revises one; ticking its steps off doesn't ask.
+    #[tokio::test]
+    async fn a_revised_plan_asks_for_approval_again() {
+        let dir =
+            std::env::temp_dir().join(format!("valkyrie-plan-revised-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = SpawnSpec {
+            command: vec!["sleep".into(), "30".into()],
+            cwd: Some(dir.clone()),
+            size: Size { cols: 40, rows: 10 },
+            ..Default::default()
+        };
+        let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let session = registry.get(info.id).unwrap();
+        session.driven_by("claude");
+        session.set_conversation(Some("conv-a".into()));
+        as_caller(Some("claude"), Some(session.clone()));
+        let line = || session.info().work.map(|w| w.line);
+        let asks = |id: u32| Some(format!("you: approve plan (doc {id})"));
+        // The user replies in the chat. Docs are dated to the second, so what
+        // comes after is in a later one.
+        let mut sent = 0;
+        let mut reply = || {
+            sent += 1;
+            let prompt = serde_json::json!({
+                "hook_event_name": "UserPromptSubmit", "prompt": "change step two"
+            });
+            session.hook("claude", sent, prompt);
+            let at = now_secs();
+            while now_secs() == at {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            registry.reclassify_all();
+        };
+        let edit = |id: u32, body: &str| {
+            let Reply::Doc { doc } = registry.read_doc(&id.to_string(), None).unwrap() else {
+                panic!("no doc");
+            };
+            registry
+                .edit_doc(id, &doc.hash.unwrap(), body, None)
+                .unwrap();
+        };
+        let draft = |body: &str| {
+            let draft = PlanDraft {
+                path: "/plans/conv-a.md".into(),
+                cwd: dir.clone(),
+                body: body.into(),
+            };
+            registry
+                .save_plan(&draft, Some("conv-a"), false, None)
+                .unwrap();
+        };
+
+        // As a draft in the agent's own folder.
+        draft("# Plan\n\n- [ ] one\n- [ ] two\n");
+        assert_eq!(line(), asks(1));
+        reply();
+        assert_eq!(line(), None, "answered in the chat");
+        draft("# Plan\n\n- [ ] one\n- [ ] two, smaller\n");
+        assert_eq!(line(), asks(1), "revised as a draft");
+
+        // With `valk doc edit`.
+        reply();
+        assert_eq!(line(), None);
+        edit(1, "# Plan\n\n- [ ] one\n- [ ] two, smaller still\n");
+        assert_eq!(line(), asks(1), "revised with `valk doc edit`");
+
+        // Told to go ahead, it ticks a step off: nothing new to approve.
+        reply();
+        edit(1, "# Plan\n\n- [x] one\n- [ ] two, smaller still\n");
+        registry.reclassify_all();
+        assert_eq!(line(), None, "only ticked off");
+        // A revision after the tick still asks, and a tick after that doesn't
+        // take the ask away.
+        edit(1, "# Plan\n\n- [x] one\n- [ ] two\n- [ ] three\n");
+        edit(1, "# Plan\n\n- [x] one\n- [x] two\n- [ ] three\n");
+        assert_eq!(line(), asks(1));
+
+        // The user's own edit asks them nothing.
+        reply();
+        as_caller(None, None);
+        edit(1, "# Plan\n\nmine\n");
+        registry.reclassify_all();
+        assert_eq!(line(), None, "the user's edit");
 
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         session.kill();
