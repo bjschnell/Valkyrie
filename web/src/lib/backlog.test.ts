@@ -129,9 +129,9 @@ describe("takenOnly", () => {
 });
 
 describe("cardActions", () => {
-  it("offers Launch beside Open only while takes alone are live", () => {
+  it("offers Launch beside Open only while takes alone are live, with Open last, so primary (#785)", () => {
     const i = item({ project: "/r", sessions: [3, 4], taken: [4] });
-    expect(cardActions(i, [session(4, "working")], 7)).toEqual(["open", "launch"]);
+    expect(cardActions(i, [session(4, "working")], 7)).toEqual(["launch", "open"]);
     expect(cardActions(i, [session(3, "idle"), session(4, "working")], 7)).toEqual(["open"]);
     expect(cardActions(i, [], 7)).toEqual(["launch"]);
     expect(cardActions({ ...i, project: undefined }, [], 7)).toEqual(["folder"]);
