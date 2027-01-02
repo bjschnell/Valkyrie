@@ -65,8 +65,9 @@ fn over_ssh_enter_draws_it_enter_enlarges_it_and_esc_goes_back() {
     t.draws("\x1c", &format!("a=d,d=i,{BIG}"));
     t.sees(&["its docs and files, beside it"]);
     t.draws(ESC, &format!("a=p,{BIG}"));
-    t.draws(ESC, &format!("a=d,d=i,{BIG}"));
-    t.draws("", &format!("a=p,{COLUMN}"));
+    // One draw does both, the column's first.
+    let (back, gone) = (format!("a=p,{COLUMN}"), format!("a=d,d=i,{BIG}"));
+    t.draws_all(ESC, &[&back, &gone]);
     // Gone from the terminal, back on the list.
     t.draws(ESC, &format!("a=d,d=I,{COLUMN}"));
     t.sees(&["picture After"]);
