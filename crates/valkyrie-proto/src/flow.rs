@@ -397,6 +397,16 @@ pub fn unchecked<'a>(
     running.chain(unread)
 }
 
+/// What the merge of `p` waits for beside its checks: the review of a feature's
+/// piece, then what GitHub itself refuses it for, a draft or a required review not
+/// given (backlog #816). `None` when you can be asked for it.
+pub fn held(p: &WatchedPr) -> Option<String> {
+    let review = p.review.as_ref().filter(|r| r.holds);
+    review
+        .map(|r| r.note.clone())
+        .or_else(|| p.approval.as_ref()?.holds(&pr_name(&p.url)))
+}
+
 /// Whether `text` asks you for a merge ("merge PR #12") that waits on a review or
 /// on checks: every pull request it names is one of `held`, or it names none and
 /// `own` is.
@@ -632,21 +642,21 @@ pub(crate) fn branch<'a>(
             Some(p) => match p.state {
                 PrState::Red | PrState::Conflicting => (FlowState::Blocked, p.detail.clone()),
                 PrState::Pending => (FlowState::Waiting, format!("checks on {name}")),
-                PrState::Green => match &p.review {
-                    Some(r) if r.holds => (FlowState::Waiting, r.note.clone()),
-                    Some(r) => (FlowState::NeedsYou, format!("merge {name} ({})", r.note)),
-                    None => (FlowState::NeedsYou, format!("merge {name}")),
+                PrState::Green => match (held(p), &p.review) {
+                    (Some(why), _) => (FlowState::Waiting, why),
+                    (None, Some(r)) => (FlowState::NeedsYou, format!("merge {name} ({})", r.note)),
+                    (None, None) => (FlowState::NeedsYou, format!("merge {name}")),
                 },
                 PrState::Unknown => (FlowState::Waiting, format!("{name} open")),
             },
             None => (FlowState::Waiting, format!("{name} open")),
         })
     };
-    let held: Vec<u32> = seen
+    let waits: Vec<u32> = seen
         .prs
         .iter()
         .filter(|p| Some(&p.project) == item.project.as_ref())
-        .filter(|p| p.review.as_ref().is_some_and(|r| r.holds))
+        .filter(|p| held(p).is_some())
         .map(|p| p.url.as_str())
         .chain(
             unchecked(seen.items, seen.prs)
@@ -674,7 +684,7 @@ pub(crate) fn branch<'a>(
             .or(wrap.filter(|w| !w.was).map(|w| &w.you))
             .into_iter()
             .flatten()
-            .find(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held))
+            .find(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &waits))
             .cloned();
         let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
         if let Some(you) = you.clone().filter(|_| asked) {
@@ -1182,6 +1192,48 @@ mod tests {
         assert_eq!(lead(&w), FlowState::Waiting);
         w.prs.clear();
         assert_eq!(lead(&w), FlowState::Waiting);
+    }
+
+    /// Backlog #816: GitHub refuses to merge a draft, and one whose required review
+    /// isn't given, however green; a review nobody requires holds nothing.
+    #[test]
+    fn a_merge_github_refuses_isnt_asked_for() {
+        let mut s = session(8, AgentState::Idle);
+        let mut w = World::new(vec![pr(on(1, 8), 5)], vec![s.clone()]);
+        s.wrap = Some(Wrap {
+            you: vec!["merge PR #5".into()],
+            at_ms: 60_000,
+            ..Wrap::default()
+        });
+        let yours = "You: merge PR #5";
+        for (approval, want) in [
+            (json!({"state": "draft"}), "Waiting: PR #5 to leave draft"),
+            (
+                json!({"state": "waiting", "required": true}),
+                "Waiting: review of PR #5",
+            ),
+            (
+                json!({"state": "waiting", "from": ["ann", "acme/web"], "required": true}),
+                "Waiting: review of PR #5 from ann, acme/web",
+            ),
+            (
+                json!({"state": "changes_requested", "required": true}),
+                "Waiting: changes requested on PR #5",
+            ),
+            (json!({"state": "waiting", "from": ["ann"]}), yours),
+            (json!({"state": "changes_requested"}), yours),
+            (json!({"state": "approved"}), yours),
+            (json!({"state": "not_needed"}), yours),
+        ] {
+            let mut p = watched(5, PrState::Green, "");
+            p.approval = Some(serde_json::from_value(approval.clone()).unwrap());
+            w.prs = vec![p];
+            assert_eq!(w.one().2, want, "{approval}");
+            // Its wrap-up asking for the merge changes nothing.
+            let quiet = std::mem::replace(&mut w.sessions[0], s.clone());
+            assert_eq!(w.one().2, want, "wrapped up, {approval}");
+            w.sessions[0] = quiet;
+        }
     }
 
     #[test]

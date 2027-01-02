@@ -35,13 +35,13 @@ hooked: boolean,
  */
 resets_at?: number | null, };
 
-export type Approval = "draft" | "waiting" | "changes_requested" | "approved" | "not_needed";
-
 /**
  * Which of the user's answers `AnswerTold` asks about (backlog #762).
  */
 export type AnswerOf = { "is": "mockup", id: number, }
   | { "is": "ask", of: AskOf, };
+
+export type Approval = "draft" | "waiting" | "changes_requested" | "approved" | "not_needed";
 
 /**
  * An ask waiting on the user.
@@ -2208,7 +2208,13 @@ export type PrApproval = { state: Approval,
  * Who it waits for: logins and teams. Empty when nobody was asked, and in any
  * state but `Waiting`.
  */
-from?: Array<string>, };
+from?: Array<string>, 
+/**
+ * `Waiting` or `ChangesRequested` where the repository requires the review:
+ * GitHub refuses the merge until it's given (backlog #816; optional, so no
+ * protocol bump).
+ */
+required?: boolean, };
 
 /**
  * The checks on a pull request's newest commit, commit statuses included.
