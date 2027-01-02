@@ -23,7 +23,7 @@ Press `?` again for every key there is. In a session or while you're typing, whe
 | | `s` | on the composer: start the top ready item |
 | | `x` · `r` | close (twice; once when the row reads `all clear · close?`) · rename |
 | | `a` · `B` | on a row that reads `2 left: …`: continue with the next ready piece · return its item to the backlog |
-| | `↩` on `merge PR #N` | the review run: the ready PRs one at a time in merge order, `m` merge · `c` comment · `→` skip · `o` browser · `p` the proof for each "Done when" line (`j` / `k` pick a run or picture, `↩` opens it) · `esc` leave ([review run](working-with-many.md#merging-the-ready-prs-in-one-pass)) |
+| | `↩` on `merge PR #N` | the review run: the ready PRs one at a time in merge order, `m` merge · `c` comment · `→` skip · `o` browser · `p` the proof for each "Done when" line (`j` / `k` pick a run or picture, `↩` opens it, or draws a picture here over SSH) · `esc` leave ([review run](working-with-many.md#merging-the-ready-prs-in-one-pass)) |
 | | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](working-with-many.md#watch-several-sessions-side-by-side)) |
 | | `<` · `>` | move the selected session up · down: its tab moves too, and the web app lists it there ([order](working-with-many.md#the-order-of-your-sessions)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
@@ -42,7 +42,7 @@ Press `?` again for every key there is. In a session or while you're typing, whe
 | | `K` | in Backlog, Features and Flow, on a piece of a feature: keep it for yourself, or hand it back to the feature orchestrator ([Backlog](backlog.md)) |
 | | `I` · `a` · `D` | in Backlog and Features, on an item: write or edit its intent in your editor · accept an agent's draft, or its change to the agreed intent, once the item itself is accepted · throw the draft away (press it twice) ([Backlog](backlog.md#what-an-item-is-for)) |
 | | `H` | in Backlog, on an open item: refine it, an agent says it back to you first; or go to the one that is ([Backlog](backlog.md#what-an-item-is-for)). `alt-↩` on a new item adds and refines it. `PgUp` · `PgDn` read on through a draft with pieces |
-| | `v` · `a` · `C` | in Backlog and Features, on an item whose mockup waits on you: open its pictures and links · approve what you opened, once the item and its draft intent are accepted · say what should change ([Backlog](backlog.md#steps-with-proof)) |
+| | `v` · `a` · `C` | in Backlog and Features, on an item whose mockup waits on you: open its pictures and links, or draw the pictures here over SSH (`j` / `k` the next and previous, `↩` full size) · approve what you saw, once the item and its draft intent are accepted · say what should change ([Backlog](backlog.md#steps-with-proof)) |
 | | `a` · `C` · `D` | in Backlog and Features, on a shipped item that asks "Is this what you meant?": yes · no, and what's different · dismiss ([Backlog](backlog.md#is-it-what-you-meant)) |
 | | `V` | in Backlog, Features and Flow, on a feature with open pieces: have a second agent review its pull requests, or stop it ([it uses more quota](supervisor.md#a-review-before-you-merge-a-piece)) |
 | | `t` · `T` | on the Backlog's Board: the next filter (All · Ready · Running · Review); in Flow: tiles or rows · in Flow: the feature the row is in, in Features, as a click on its name does ([Backlog](backlog.md)) |

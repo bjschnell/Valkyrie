@@ -1,10 +1,11 @@
-//! A mockup waiting on you (backlog #734), on its item in the backlog page. A terminal
-//! can't show pictures, so `v` opens them, and only then does `a` approve them; `C`
-//! asks for changes. The web card does the same (web/src/components/Mockup.tsx).
+//! A mockup waiting on you (backlog #734), on its item in the backlog page. `v` opens its
+//! pictures, or draws them here where the desktop can't (`picture_view::Window`), and
+//! only then does `a` approve them; `C` asks for changes. The web card does the same (web/src/components/Mockup.tsx).
 
 use crate::backlog::{Do, Typing};
 use crate::edit::LineEdit;
 use crate::intent::Accepts;
+use crate::picture_view::{self, Window, title};
 use crate::theme::Theme;
 use crate::work_steps::{self, Loaded};
 use crate::{App, links};
@@ -55,13 +56,6 @@ fn is_web(url: &str) -> bool {
     start.starts_with("https://") || start.starts_with("http://")
 }
 
-impl Shows {
-    /// Words read here; a picture or a page has to be opened.
-    fn opens(&self) -> bool {
-        !self.images.is_empty() || !self.links.is_empty()
-    }
-}
-
 /// What the page knows of the selected item's mockup.
 #[derive(Clone, Copy)]
 pub(crate) struct Seen<'a> {
@@ -71,9 +65,24 @@ pub(crate) struct Seen<'a> {
     /// The detail is on screen, and whole: a mockup in words is read there.
     pub(crate) shown: bool,
     pub(crate) whole: bool,
+    /// Its pictures are drawn here, not opened in the desktop's viewer.
+    pub(crate) draws: bool,
+    /// There's a browser here. Without one (SSH) a link is read as it is, for you to
+    /// open yourself, and holds nothing up (backlog #788).
+    pub(crate) browser: bool,
 }
 
 impl Seen<'_> {
+    /// Words are read here; a picture, or a page with a browser for it, has to be opened.
+    fn opens(&self, shows: &Shows) -> bool {
+        !shows.images.is_empty() || self.browser && !shows.links.is_empty()
+    }
+
+    /// Some of it is read on the item.
+    fn reads(&self, shows: &Shows) -> bool {
+        !shows.text.is_empty() || !self.browser && !shows.links.is_empty()
+    }
+
     fn opened(&self, item: &Item, shows: &Shows) -> bool {
         self.opened == Some((item.id, shows.step))
     }
@@ -82,9 +91,9 @@ impl Seen<'_> {
     fn ready(&self, item: &Item, shows: &Shows) -> Result<(), String> {
         if !self.shown {
             Err("look at it first: ↩ shows it".into())
-        } else if shows.opens() && !self.opened(item, shows) {
+        } else if self.opens(shows) && !self.opened(item, shows) {
             Err("look at it first: v opens it".into())
-        } else if !shows.text.is_empty() && !self.whole {
+        } else if self.reads(shows) && !self.whole {
             let n = item.number;
             Err(format!("it doesn't all fit here: valk todo show {n}"))
         } else {
@@ -115,11 +124,15 @@ pub(crate) fn approve(item: &Item, seen: Seen) -> Do {
 pub(crate) fn view(item: &Item, seen: Seen) -> Do {
     match shows(item, seen.loaded) {
         None => Do::Say(READING.into()),
-        Some(s) if !s.opens() => Do::Say("it's in words: they're all here".into()),
+        Some(s) if s.images.is_empty() && s.links.is_empty() => {
+            Do::Say("it's in words: they're all here".into())
+        }
         Some(s) => Do::OpenMockup {
             id: item.id,
             step: s.step,
-            images: s.images.into_iter().map(|(name, _)| name).collect(),
+            images: (s.images.into_iter())
+                .map(|(name, label)| (name, title(&label)))
+                .collect(),
             links: s.links,
         },
     }
@@ -161,7 +174,7 @@ pub(crate) fn keys(
             let mut keys = vec![("↩", first)];
             let shows = shows(item, seen.loaded);
             // In words, there's nothing for `v` to open.
-            if shows.as_ref().is_none_or(Shows::opens) {
+            if shows.as_ref().is_none_or(|s| seen.opens(s)) {
                 keys.push(view);
             }
             // Offered only where it works.
@@ -182,9 +195,13 @@ pub(crate) fn lines(item: &Item, seen: Seen, now: u64, t: &Theme) -> Vec<Line<'s
     let shows = shows(item, seen.loaded);
     let opened = shows
         .as_ref()
-        .is_some_and(|s| s.opens() && seen.opened(item, s));
+        .is_some_and(|s| seen.opens(s) && seen.opened(item, s));
     let ago = crate::age(m.at * 1000, now);
-    let mark = if opened { " · opened" } else { "" };
+    let mark = match (opened, seen.draws) {
+        (false, _) => "",
+        (true, true) => " · seen",
+        (true, false) => " · opened",
+    };
     let mut out = vec![
         Line::default(),
         Line::from(vec![
@@ -192,7 +209,7 @@ pub(crate) fn lines(item: &Item, seen: Seen, now: u64, t: &Theme) -> Vec<Line<'s
             format!(" by {} · {ago}{mark}", m.by).fg(t.muted),
         ]),
     ];
-    let opens = shows.as_ref().is_none_or(Shows::opens);
+    let opens = shows.as_ref().is_none_or(|s| seen.opens(s));
     let now_opens = if opens && !opened {
         " · v opens it now"
     } else {
@@ -204,33 +221,42 @@ pub(crate) fn lines(item: &Item, seen: Seen, now: u64, t: &Theme) -> Vec<Line<'s
         }
         Some(Accepts::Item) => format!("a takes the item first, then this{now_opens}"),
         Some(Accepts::Intent) => format!("a takes the intent first, then this{now_opens}"),
+        _ if opened && seen.draws => "a approves what you saw · C asks for changes".into(),
         _ if opened => "a approves what you opened · C asks for changes".into(),
         _ if !opens => "a approves it · C asks for changes".into(),
         _ if shows.as_ref().is_some_and(|s| s.images.is_empty()) => {
             "v opens it in your browser, then a can approve".into()
         }
-        _ => "A terminal can't show pictures: v opens them, then a can approve".into(),
+        _ if seen.draws => "v draws them here, then a can approve".into(),
+        _ => "v opens them in your picture viewer, then a can approve".into(),
     };
     out.push(Line::from(format!(" {how}").fg(t.muted)));
     let Some(shows) = shows else {
         return out;
     };
-    let tick = || if opened { "✓ " } else { "" }.fg(t.done);
-    let named = shows.images.into_iter().map(|(name, label)| match label {
-        l if l.is_empty() => ("picture".to_owned(), name),
-        l => (l, name),
-    });
-    let links = shows.links.into_iter().map(|url| ("link".to_owned(), url));
+    let yours = !seen.browser && !shows.links.is_empty();
+    let named = (shows.images.into_iter()).map(|(name, label)| (title(&label), name, opened));
+    let links = (shows.links.into_iter()).map(|url| ("link".to_owned(), url, opened && !yours));
     let rows: Vec<_> = named.chain(links).collect();
-    let wide = rows.iter().map(|(l, _)| l.chars().count()).max();
+    let wide = rows.iter().map(|(l, ..)| l.chars().count()).max();
     let wide = wide.unwrap_or_default().min(24);
-    for (label, what) in rows {
+    for (label, what, opened) in rows {
         out.push(Line::from(vec![
             "   ".into(),
-            tick(),
+            if opened { "✓ " } else { "" }.fg(t.done),
             format!("{label:<wide$}").fg(t.fg),
             format!("  {what}").fg(t.muted),
         ]));
+    }
+    if yours {
+        let why = match links::over_ssh() {
+            true => "can't open over SSH",
+            false => "no desktop here",
+        };
+        let pad = " ".repeat(wide + 5);
+        out.push(Line::from(
+            format!("{pad}{why}: open it yourself").fg(t.muted),
+        ));
     }
     out.extend(
         shows
@@ -245,11 +271,11 @@ pub(crate) fn lines(item: &Item, seen: Seen, now: u64, t: &Theme) -> Vec<Line<'s
 async fn open_all(
     client: &Client,
     id: u32,
-    images: Vec<String>,
+    images: Vec<(String, String)>,
     pages: Vec<String>,
 ) -> Result<(), String> {
     let mut files = Vec::new();
-    for name in images {
+    for (name, _) in images {
         let path = client.step_image(id, name.clone()).await;
         let path = path.map_err(|e| format!("{e:#}"))?;
         if !path.is_file() {
@@ -271,47 +297,64 @@ async fn open_all(
 impl App {
     /// Opens a mockup's pictures and pages, after which `a` can approve it. Only what
     /// did open in front of you counts (backlog #756), so the opener's word is waited
-    /// for, off the key loop: `mockup_opened` hears it.
+    /// for, off the key loop: `mockup_opened` hears it. Pictures with no viewer for
+    /// them are drawn here (backlog #788), once any page has opened.
     pub(crate) fn open_mockup(
         &mut self,
         id: u32,
         step: u32,
-        images: Vec<String>,
-        pages: Vec<String>,
+        mut images: Vec<(String, String)>,
+        mut pages: Vec<String>,
     ) {
-        let ssh = links::over_ssh();
-        if let (true, true, Some(page)) = (images.is_empty(), ssh, pages.first()) {
-            let said = match links::open(page) {
-                Ok(_) => format!(
-                    "copied {page} (no browser over SSH): approve it in the web app or on your phone"
-                ),
-                Err(e) => format!("can't open the mockup: {e}"),
-            };
-            return self.say(said);
+        if !links::has_desktop() {
+            // Read on the item, whole, for you to open (backlog #788).
+            let page = std::mem::take(&mut pages).into_iter().next();
+            if let (true, Some(page)) = (images.is_empty(), page) {
+                let said = match links::over_ssh().then(|| links::open(&page)) {
+                    Some(Ok(_)) => format!("copied {page} (no browser over SSH): open it yourself"),
+                    Some(Err(e)) => format!("can't copy the link: {e}"),
+                    None => "no desktop here: open the link yourself".into(),
+                };
+                return self.say(said);
+            }
         }
-        // The pictures are on the daemon's machine.
-        let far = crate::remote().is_some() && !images.is_empty();
-        if far || !links::has_desktop() {
-            let why = match far || ssh {
-                true => "pictures can't open over SSH",
-                false => "no desktop here",
-            };
-            return self.say(format!("{why}: approve it in the web app or on your phone"));
-        }
+        let draw = match picture_view::draws_here() {
+            true => Window::mockup(id, step, std::mem::take(&mut images)),
+            false => None,
+        };
+        let draw = match draw {
+            Some(window) if pages.is_empty() => return self.ask_window(window),
+            draw => draw,
+        };
         let Some(tx) = self.run_done.clone() else {
             return;
         };
         let client = self.client.clone();
         tokio::spawn(async move {
             let got = open_all(&client, id, images, pages).await;
-            let _ = tx.send(crate::RunDone::Mockup { id, step, got });
+            let _ = tx.send(crate::RunDone::Mockup {
+                id,
+                step,
+                got,
+                draw: draw.map(Box::new),
+            });
         });
     }
 
     /// What came of opening mockup `step` of item `id`.
-    pub(crate) fn mockup_opened(&mut self, id: u32, step: u32, got: Result<(), String>) {
+    pub(crate) fn mockup_opened(
+        &mut self,
+        id: u32,
+        step: u32,
+        got: Result<(), String>,
+        draw: Option<Box<Window>>,
+    ) {
         if let Err(e) = got {
             return self.say(format!("can't open the mockup: {e}"));
+        }
+        // Its pictures are still to be looked at.
+        if let Some(window) = draw {
+            return self.ask_window(*window);
         }
         if let Some(page) = &mut self.backlog {
             page.opened = Some((id, step));
@@ -469,7 +512,7 @@ mod tests {
         let text = screen(&p, &item, 40);
         for said in [
             "Mockup to approve by claude",
-            "A terminal can't show pictures: v opens them, then a can approve",
+            "v opens them in your picture viewer, then a can approve",
             "   desktop  1-desktop.png",
             "   phone    1-phone.png",
             "   link     https://example.com/m",
@@ -488,7 +531,10 @@ mod tests {
             [Do::OpenMockup {
                 id: 1,
                 step: 1,
-                images: vec!["1-desktop.png".into(), "1-phone.png".into()],
+                images: vec![
+                    ("1-desktop.png".into(), "desktop".into()),
+                    ("1-phone.png".into(), "phone".into())
+                ],
                 links: vec![url.into()],
             }]
         );
@@ -520,7 +566,8 @@ mod tests {
         else {
             panic!("the newest, with every one since the last answer");
         };
-        assert_eq!(images, &["1-phone.png", "1-desktop.png"]);
+        let names: Vec<&str> = images.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["1-phone.png", "1-desktop.png"]);
     }
 
     /// The item, its intent and its mockup all wait: one press never takes two.
@@ -640,6 +687,42 @@ mod tests {
         );
     }
 
+    /// Backlog #788: with no browser a link is yours to open, and holds nothing up.
+    #[test]
+    fn over_ssh_a_link_is_read_here_in_full() {
+        let url = "https://example.com/a/preview/with/a/long/address/that/goes/past/one/line?of=the&detail=pane#end";
+        links::OVER_SSH.with(|s| s.set(true));
+        let (item, loaded) = with(&[&[image("desktop"), link(url)]]);
+        let mut p = page(&loaded);
+        let text = screen(&p, &item, 40);
+        for said in [
+            "v draws them here, then a can approve",
+            "can't open over SSH: open it yourself",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        let joined: String = text.split_whitespace().collect();
+        assert!(joined.contains(url), "{text}");
+        assert!(matches!(&press(&mut p, &item, "a")[..], [Do::Say(_)]));
+        p.opened = Some((1, 1));
+        let text = screen(&p, &item, 40);
+        for said in ["· seen", "a approves what you saw", "✓ desktop"] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        assert!(!text.contains("✓ link"), "{text}");
+        assert_eq!(press(&mut p, &item, "a"), [approves(1)]);
+
+        // Nothing but a link: there's no picture to wait for.
+        let (item, loaded) = with(&[&[link(url)]]);
+        let mut p = page(&loaded);
+        assert!(screen(&p, &item, 40).contains("a approves it"));
+        assert_eq!(press(&mut p, &item, "a"), [approves(1)]);
+        // Cut off, it wasn't shown in full.
+        screen(&p, &item, 9);
+        assert!(matches!(&press(&mut p, &item, "a")[..], [Do::Say(_)]));
+        links::OVER_SSH.with(|s| s.set(false));
+    }
+
     /// Only what did open can be approved: nothing opens over SSH, with no desktop, or
     /// with nothing that takes it (backlog #756).
     #[tokio::test]
@@ -650,25 +733,26 @@ mod tests {
         app.backlog = Some(Page::default());
         let opened = |app: &App| app.backlog.as_ref().unwrap().opened;
         let took = || links::OPENED.with(|o| std::mem::take(&mut *o.borrow_mut()));
-        let (images, pages) = (vec!["1-1.png".to_owned()], vec!["https://e.com".to_owned()]);
+        let (images, pages) = (
+            vec![("1-1.png".to_owned(), "desktop".to_owned())],
+            vec!["https://e.com".to_owned()],
+        );
 
         let (tx, mut done) = tokio::sync::mpsc::unbounded_channel();
         app.run_done = Some(tx);
         took();
 
-        links::OVER_SSH.with(|s| s.set(true));
-        app.open_mockup(1, 1, images.clone(), pages.clone());
-        assert_eq!((opened(&app), took()), (None, vec![]));
-        assert!(app.status.contains("can't open over SSH"), "{}", app.status);
-        links::OVER_SSH.with(|s| s.set(false));
-        // Nor with no desktop, or with an opener that says it can't.
-        links::NO_DESKTOP.with(|n| n.set(true));
-        for (images, pages) in [(images.clone(), vec![]), (vec![], pages.clone())] {
-            app.open_mockup(1, 1, images, pages);
+        // Over SSH or with no desktop they're drawn here, and a terminal that can't
+        // leaves them unseen.
+        for no_desktop in [&links::OVER_SSH, &links::NO_DESKTOP] {
+            no_desktop.with(|s| s.set(true));
+            app.open_mockup(1, 1, images.clone(), pages.clone());
+            app.picture_answered(false);
             assert_eq!((opened(&app), took()), (None, vec![]));
-            assert!(app.status.contains("no desktop here"), "{}", app.status);
+            assert!(app.status.contains("can't draw pictures"), "{}", app.status);
+            no_desktop.with(|s| s.set(false));
         }
-        links::NO_DESKTOP.with(|n| n.set(false));
+        // Nor with an opener that says it can't.
         links::REFUSES.with(|r| r.set(true));
         for (images, pages) in [(images.clone(), vec![]), (vec![], pages.clone())] {
             app.open_mockup(1, 1, images, pages);
@@ -686,7 +770,7 @@ mod tests {
         assert_eq!(opened(&app), Some((1, 1)));
         assert_eq!(took().len(), 2);
         // Gone from disk: nothing was looked at.
-        app.open_mockup(1, 2, vec!["gone.png".into()], vec![]);
+        app.open_mockup(1, 2, vec![("gone.png".into(), "gone".into())], vec![]);
         app.on_run_done(done.recv().await.unwrap());
         assert_eq!((opened(&app), took()), (Some((1, 1)), vec![]));
         assert!(app.status.ends_with("gone.png is gone"), "{}", app.status);

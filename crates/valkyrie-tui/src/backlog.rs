@@ -1032,6 +1032,8 @@ impl Page {
             opened: self.opened,
             shown,
             whole: !self.cut.get(),
+            draws: crate::picture_view::draws_here(),
+            browser: crate::links::has_desktop(),
         }
     }
 
@@ -1096,7 +1098,8 @@ pub(crate) enum Do {
     OpenMockup {
         id: u32,
         step: u32,
-        images: Vec<String>,
+        /// `(name, title)` of each.
+        images: Vec<(String, String)>,
         links: Vec<String>,
     },
     /// Your answer to the mockup recorded as `step`, and to no newer one.

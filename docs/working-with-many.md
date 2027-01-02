@@ -184,8 +184,8 @@ delays a merge. Proof that names no line is listed under the others as `Not tied
 In the web app, failed lines and lines with images start open, and a tap opens or closes
 any line that has something to show; a tap on an image enlarges it. In the TUI, `p` shows
 all of it: `j` / `k` pick a run or a picture, and `↩` opens a run's output or shows the
-picture in your picture viewer. Over SSH, or with `--remote`, the terminal can't show
-pictures, so look in the web app.
+picture in your picture viewer. Over SSH, with no desktop, or with `--remote`, the picture is
+drawn in the terminal instead, if it takes Kitty graphics; if not, look in the web app.
 
 A reviewer agent, when you have [reviews](supervisor.md#a-review-before-you-merge-a-piece)
 on, gets the same lines and how each stands. An item without a list shows none of this.

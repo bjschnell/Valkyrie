@@ -7,7 +7,7 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{BIN, ON, Setup, Tui};
+use tui::{BIN, DONE, ON, PROMPT, Setup, Tui};
 
 const ESC: &str = "\x1b";
 const SIZE: (u16, u16) = (140, 40);
@@ -119,24 +119,178 @@ fn a_terminal_that_draws_none_says_where_to_open_it() {
     );
 }
 
+/// `--remote box` gets to the other tests' daemon.
+fn reached(s: &Setup) {
+    // `ssh box valk bridge`, box being where the other tests' daemon is.
+    s.program("valk", &format!("exec {BIN} \"$@\"\n"));
+    let on = s.dir.join(ON);
+    s.program(
+        "ssh",
+        &format!(
+            "for last; do :; done\nexport VALK_SOCKET={}\nexec sh -c \"$last\"\n",
+            on.display()
+        ),
+    );
+}
+
 #[test]
 fn one_from_another_machine_is_drawn_here() {
     let mut t = Tui::open_as("far", SIZE, "DISPLAY=:9|--remote box", |s| {
         shows(s);
-        // `ssh box valk bridge`, box being where the other tests' daemon is.
-        s.program("valk", &format!("exec {BIN} \"$@\"\n"));
-        let on = s.dir.join(ON);
-        s.program(
-            "ssh",
-            &format!(
-                "for last; do :; done\nexport VALK_SOCKET={}\nexec sh -c \"$last\"\n",
-                on.display()
-            ),
-        );
+        reached(s);
     });
     t.watch(SIZE, true);
     listed(&t);
     t.draws("\r", &format!("a=t,f=100,t=d,{COLUMN}"));
     t.draws("", &format!("a=p,{COLUMN}"));
     t.sees(&["After picture · <1m · 3000×1000"]);
+}
+
+/// An item whose mockup waits: two pictures, and a page nothing here can open.
+const PAGE: &str = "https://shop.example/preview/track";
+fn mockup(s: &Setup) {
+    shows(s);
+    std::fs::copy(s.repo.join("after.png"), s.repo.join("phone.png")).unwrap();
+    s.valk(&["todo", "add", "Track an order"]);
+    let images = ["--image", "desktop=after.png", "--image", "phone=phone.png"];
+    let step = ["todo", "step", "mockup", "-i", "1", "--link", PAGE];
+    s.valk(&[&step[..], &images[..]].concat());
+}
+
+/// On the item, taken into the backlog, so that its mockup is what `a` is for.
+fn on_item(t: &Tui) {
+    t.press("gb", &["to accept 1"]);
+    t.press("a", &["ready 1", "Mockup to approve"]);
+    // Its steps are read again on a key (backlog #814).
+    t.press("j", &["link https://"]);
+}
+
+#[test]
+fn over_ssh_v_draws_a_waiting_mockup_and_a_approves_it_once_all_was_seen() {
+    let mut t = Tui::open_as("mockup", SIZE, OVER_SSH, mockup);
+    t.watch(SIZE, true);
+    on_item(&t);
+    t.sees(&[
+        "v draws them here, then a can approve",
+        PAGE,
+        "can't open over SSH: open it yourself",
+    ]);
+    t.press("a", &["look at it first: v opens it"]);
+    t.draws("v", &format!("a=t,f=100,t=d,{COLUMN}"));
+    t.draws("", &format!("a=p,{COLUMN}"));
+    t.sees(&["desktop · 1 of 2", "↩ full size", "esc back", "? keys ╯"]);
+    // Nothing of it lies over the keys popup.
+    t.draws("?", &format!("a=d,d=i,{COLUMN}"));
+    t.sees(&["next, previous"]);
+    t.draws("q", &format!("a=p,{COLUMN}"));
+    // Every pixel of it, moved around, then back.
+    t.draws("\r", &format!("a=p,{BIG}"));
+    t.sees(&["desktop · 1 of 2 · full size · 3000×1000"]);
+    let (_, _, at) = t.draws("j", &format!("a=p,{BIG}"));
+    assert!(at.contains(",x=0,y=80,"), "{at:?}");
+    t.draws(ESC, &format!("a=p,{COLUMN}"));
+    // One of two isn't all of it.
+    t.draws(ESC, &format!("a=d,d=I,{COLUMN}"));
+    t.sees(&["1 of 2 pictures seen"]);
+    t.press("a", &["look at it first: v opens it"]);
+
+    t.draws("v", &format!("a=p,{COLUMN}"));
+    t.draws("j", &format!("a=p,{COLUMN}"));
+    t.sees(&["phone · 2 of 2"]);
+    t.draws(ESC, &format!("a=d,d=I,{COLUMN}"));
+    t.sees(&["· seen", "a approves what you saw", "✓ phone", PAGE]);
+    t.press("a", &["#1 mockup approved"]);
+}
+
+#[test]
+fn over_ssh_a_mockup_that_is_only_a_link_is_read_on_the_item() {
+    let t = Tui::open_as("link", SIZE, OVER_SSH, |s| {
+        s.valk(&["todo", "add", "Track an order"]);
+        s.valk(&["todo", "step", "mockup", "-i", "1", "--link", PAGE]);
+    });
+    on_item(&t);
+    t.sees(&[PAGE, "can't open over SSH: open it yourself"]);
+    t.press("a", &["#1 mockup approved"]);
+}
+
+#[test]
+fn a_terminal_that_draws_none_leaves_a_mockup_for_the_web_or_phone() {
+    let mut t = Tui::open_as("nomock", SIZE, OVER_SSH, mockup);
+    t.watch(SIZE, false);
+    on_item(&t);
+    t.press(
+        "v",
+        &["this terminal can't draw pictures: approve it in the web app or on your phone"],
+    );
+    t.press("a", &["look at it first: v opens it"]);
+}
+
+/// From another machine the pictures are drawn here, and the page opens in the browser.
+#[test]
+fn a_mockup_from_another_machine_is_drawn_here() {
+    let mut t = Tui::open_as("farmock", SIZE, "DISPLAY=:9|--remote box", |s| {
+        mockup(s);
+        reached(s);
+        s.program(
+            "xdg-open",
+            "echo \"$@\" >> \"$(dirname \"$0\")/../opened\"\n",
+        );
+    });
+    t.watch(SIZE, true);
+    on_item(&t);
+    t.draws("v", &format!("a=p,{COLUMN}"));
+    t.sees(&["desktop · 1 of 2"]);
+    let opened = std::fs::read_to_string(t.on.dir.join("opened")).unwrap();
+    assert_eq!(opened.trim(), PAGE);
+}
+
+const GH: &str = r#"case "$2" in
+  user) echo me;;
+  view)
+    case "$*" in
+      *title*) echo '{"title":"Track an order","headRefOid":"aaa"}';;
+      *) echo '{"state":"OPEN","url":"https://github.com/o/r/pull/7","mergeable":"MERGEABLE",
+          "baseRefName":"main","headRefOid":"aaa","author":{"login":"me"},
+          "statusCheckRollup":[{"conclusion":"SUCCESS","name":"ci"}]}';;
+    esac;;
+  diff) printf '%s\n' 'diff --git a/src/lib.rs b/src/lib.rs' '--- a/src/lib.rs' \
+      '+++ b/src/lib.rs' '@@ -1 +1,2 @@' ' // lib' '+// more';;
+  *) exit 1;;
+esac
+"#;
+
+#[test]
+fn over_ssh_a_review_runs_picture_is_drawn_over_its_proof() {
+    let mut t = Tui::open_as("proof", SIZE, OVER_SSH, |s| {
+        s.program("gh", GH);
+        s.git(&["checkout", "-q", "-b", "feat/track"]);
+        shows(s);
+        s.program(
+            "worker/claude",
+            &format!(
+                "{}printf '%s\\n' '{PROMPT}' | {BIN} hook claude\n\
+                 {BIN} todo add --take 'Track an order' --body 'Done when:\n- the link opens' \
+                 --branch feat/track --pr https://github.com/o/r/pull/7\n\
+                 until [ -e after.png ]; do sleep 0.05; done\n\
+                 {BIN} todo step screenshots --image after=after.png --proves 'the link opens'\n\
+                 {BIN} wrap --done 'Built it' --you 'merge PR #7' --stage your-review\n\
+                 printf '%s\\n' '{DONE}' | {BIN} hook claude\nexec cat\n",
+                tui::listed()
+            ),
+        );
+        let worker = s.dir.join("bin/worker/claude");
+        s.valk(&["new", "--name", "worker", "--", worker.to_str().unwrap()]);
+    });
+    t.watch(SIZE, true);
+    t.sees(&["● merge PR #7", "↩ review run"]);
+    t.press("gi\r", &["review run 1 of 1", "p shows the proof"]);
+    t.press("p", &["the link opens", "after"]);
+    t.draws("\r", &format!("a=t,f=100,t=d,{COLUMN}"));
+    t.draws("", &format!("a=p,{COLUMN}"));
+    t.sees(&["after · PR #7", "esc back to the proof"]);
+    t.draws("\r", &format!("a=p,{BIG}"));
+    t.sees(&["after · PR #7 · full size · 3000×1000"]);
+    t.draws(ESC, &format!("a=p,{COLUMN}"));
+    t.draws(ESC, &format!("a=d,d=I,{COLUMN}"));
+    t.sees(&["review run 1 of 1", "the link opens"]);
 }
