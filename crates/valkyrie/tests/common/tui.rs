@@ -116,23 +116,33 @@ impl Tui {
     }
 
     /// The first command for the terminal's pictures with `want` in it, once `keys`
-    /// are pressed: its column and row, and its data.
+    /// are pressed: its column and row, and its data. Those before it are gone: what
+    /// one key does in several commands is for `draws_all`.
     #[track_caller]
     pub fn draws(&mut self, keys: &str, want: &str) -> (u16, u16, String) {
+        self.draws_all(keys, &[want])
+    }
+
+    /// Presses `keys` and waits for a command with each of `want` in it, in any order.
+    /// Returns the last to come, as `draws` does.
+    #[track_caller]
+    pub fn draws_all(&mut self, keys: &str, want: &[&str]) -> (u16, u16, String) {
         self.keys(keys);
+        let mut left = want.to_vec();
         let pushes = &mut self.pushes;
-        let next = async {
+        let all = async {
             loop {
-                if let ServerMsg::Graphics { x, y, data, .. } = pushes.recv().await.unwrap()
-                    && data.contains(want)
-                {
-                    return (x, y, data);
+                if let ServerMsg::Graphics { x, y, data, .. } = pushes.recv().await.unwrap() {
+                    left.retain(|w| !data.contains(w));
+                    if left.is_empty() {
+                        return (x, y, data);
+                    }
                 }
             }
         };
-        let within = async { tokio::time::timeout(Duration::from_secs(20), next).await };
+        let within = async { tokio::time::timeout(Duration::from_secs(20), all).await };
         let got = self.rt.block_on(within);
-        got.unwrap_or_else(|_| panic!("after {keys:?}, no {want:?} on:\n{}", self.screen()))
+        got.unwrap_or_else(|_| panic!("after {keys:?}, no {left:?} on:\n{}", self.screen()))
     }
 
     /// Looks at the terminal from here on, for `draws`; `can`: whether it draws.
