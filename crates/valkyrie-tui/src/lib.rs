@@ -306,6 +306,8 @@ enum RunDone {
     Loaded(String, Result<Box<valkyrie_proto::PrReview>, String>),
     Merged(String, Result<String, String>),
     Commented(Result<String, String>),
+    /// The open pull requests, read from GitHub just now (backlog #800).
+    Watched(Result<valkyrie_proto::supervisor::Watch, String>),
     /// A picture was opened, or why not.
     Picture(String),
     /// A picture to draw here is ready, or why not (backlog #771).
@@ -831,7 +833,14 @@ impl App {
             tokio::select! {
                 bytes = stdin.recv() => match bytes {
                     Some(bytes) => {
-                        let bytes = self.take_answers(bytes);
+                        let mut bytes = self.take_answers(bytes);
+                        if self.view.is_none() {
+                            let back;
+                            (bytes, back) = take_focus(bytes);
+                            if back {
+                                self.read_prs_now();
+                            }
+                        }
                         if bytes.is_empty() {
                             continue;
                         }
@@ -1582,7 +1591,10 @@ impl App {
         }
         self.home_captured = true;
         let mut out = term::outer();
-        let _ = write!(out, "{}{}", mouse::CAPTURE_OFF, mouse::CAPTURE_ON);
+        // Focus reports too, to read the pull requests on show again when you come
+        // back (backlog #800). Attached, they're the program's (`write_modes`).
+        let (off, on) = (mouse::CAPTURE_OFF, mouse::CAPTURE_ON);
+        let _ = write!(out, "{off}{on}\x1b[?1004h");
         let _ = out.flush();
     }
 
@@ -2630,12 +2642,12 @@ impl App {
 
     /// The supervisor at a glance, for the composer's last line.
     async fn load_glance(&mut self) {
-        let watch = tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_watch()).await;
+        let watch = tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_watch(false)).await;
         let log = tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_log()).await;
         if let Ok(Ok(w)) = watch {
             self.glance = Some(Glance {
                 on: w.on,
-                watching: w.prs.len(),
+                watching: w.own().prs.len(),
                 last: match log {
                     Ok(Ok((entries, _))) => entries.into_iter().max_by_key(|e| e.at),
                     _ => self.glance.as_ref().and_then(|g| g.last.clone()),
@@ -4969,12 +4981,49 @@ impl App {
         self.page_loaded = Instant::now();
         self.prs = Some(prs::Page::default());
         self.load_prs().await;
+        self.read_prs_now();
+    }
+
+    /// Has the daemon read the open pull requests from GitHub again, off the key loop,
+    /// while a page that shows them is open: it opened, or the terminal is back in
+    /// focus (backlog #800).
+    fn read_prs_now(&self) {
+        let flow = self
+            .backlog
+            .as_ref()
+            .is_some_and(|p| p.filter == backlog::Filter::Flow);
+        let Some(tx) = self.run_done.clone() else {
+            return;
+        };
+        if self.view.is_some() || !(flow || self.prs.is_some() || self.supervisor.is_some()) {
+            return;
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let got = client.supervisor_watch(true).await;
+            let _ = tx.send(RunDone::Watched(got.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// A fresh read came in. One that failed leaves what the pages have: they load
+    /// again on their own, and say why then.
+    fn watched(&mut self, got: Result<valkyrie_proto::supervisor::Watch, String>) {
+        let Ok(watch) = got else { return };
+        if let Some(page) = &mut self.backlog {
+            page.prs = watch.prs.clone();
+        }
+        if let Some(page) = &mut self.supervisor {
+            page.watched(Ok(watch.clone()));
+        }
+        if let Some(page) = &mut self.prs {
+            page.loaded(Ok(watch));
+        }
     }
 
     async fn load_prs(&mut self) {
         let got = self
             .client
-            .supervisor_watch()
+            .supervisor_watch(false)
             .await
             .map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.prs {
@@ -5724,7 +5773,7 @@ impl App {
             .collect();
         urls.dedup();
         let order: std::collections::HashMap<String, u32> =
-            match tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_watch()).await {
+            match tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_watch(false)).await {
                 Ok(Ok(w)) => w
                     .prs
                     .into_iter()
@@ -5850,6 +5899,7 @@ impl App {
                 }
                 self.say(e);
             }
+            RunDone::Watched(got) => self.watched(got),
             RunDone::Picture(said) => self.say(said),
             RunDone::Fitted(got) => self.picture_fitted(got),
             RunDone::Mockup { id, step, got } => self.mockup_opened(id, step, got),
@@ -6648,6 +6698,7 @@ impl App {
         self.supervisor = Some(supervisor::Page::default());
         self.refresh_numbers();
         self.load_supervisor().await;
+        self.read_prs_now();
     }
 
     async fn load_supervisor(&mut self) {
@@ -6658,7 +6709,7 @@ impl App {
             .map_err(|e| e.to_string());
         let watch = self
             .client
-            .supervisor_watch()
+            .supervisor_watch(false)
             .await
             .map_err(|e| e.to_string());
         if let Some(page) = &mut self.supervisor {
@@ -8057,6 +8108,7 @@ impl App {
             page.tiles = self.settings.flow_tiles;
         }
         self.load_flow().await;
+        self.read_prs_now();
     }
 
     /// Flow on the item `id`, the tile of `session` when it shows tiles (backlog #752).
@@ -8093,7 +8145,7 @@ impl App {
         if page.filter != backlog::Filter::Flow {
             return;
         }
-        let asked = self.client.supervisor_watch();
+        let asked = self.client.supervisor_watch(false);
         if let Ok(Ok(watch)) = tokio::time::timeout(PREVIEW_WAIT, asked).await {
             page.prs = watch.prs;
         }
@@ -13258,6 +13310,29 @@ fn reset_terminal_modes() -> Result<()> {
     Ok(())
 }
 
+/// `bytes` without the terminal's focus reports, and whether one said it's back in
+/// focus. A paste keeps its bytes.
+fn take_focus(bytes: Vec<u8>) -> (Vec<u8>, bool) {
+    const BACK: &[u8] = b"\x1b[I";
+    const AWAY: &[u8] = b"\x1b[O";
+    let has = |what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+    if has(b"\x1b[200~") || !(has(BACK) || has(AWAY)) {
+        return (bytes, false);
+    }
+    let (mut typed, mut back) = (Vec::new(), false);
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        let key = next_key(rest);
+        rest = &rest[key.len()..];
+        match key {
+            BACK => back = true,
+            AWAY => {}
+            key => typed.extend_from_slice(key),
+        }
+    }
+    (typed, back)
+}
+
 /// The first key in `bytes`: a CSI or SS3 sequence, a lone Esc, or one byte.
 fn next_key(bytes: &[u8]) -> &[u8] {
     match bytes {
@@ -13872,6 +13947,17 @@ fn beside_key(m: &valkyrie_proto::FileMention) -> String {
 mod tests {
     use super::*;
     use valkyrie_proto::{Cursor, Span};
+
+    #[test]
+    fn focus_reports_are_taken_out_of_what_was_typed() {
+        let take = |b: &[u8]| take_focus(b.to_vec());
+        assert_eq!(take(b"\x1b[I"), (vec![], true));
+        assert_eq!(take(b"\x1b[O"), (vec![], false));
+        assert_eq!(take(b"j\x1b[O\x1b[Ik\x1b[A"), (b"jk\x1b[A".to_vec(), true));
+        for kept in [&b"jk"[..], b"\x1bOA", b"\x1b[200~a\x1b[Ib\x1b[201~"] {
+            assert_eq!(take(kept), (kept.to_vec(), false));
+        }
+    }
 
     #[test]
     fn a_hold_says_why_and_until_when() {

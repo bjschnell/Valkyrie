@@ -77,17 +77,33 @@ describe("what's in flight", () => {
     expect(document.querySelector(".lane-keys")).toBeNull();
   });
 
-  it("asks how the pull requests are again each minute, and does without", async () => {
+  it("asks how the pull requests are again every 15 seconds, and does without", async () => {
     await open();
     const asked = () => page.home.got("supervisor_watch").length;
     const before = asked();
     page.home.answers.supervisor_watch = { t: "supervisor_watch", prs: [{ url: PR(9), project: "/r/api", state: "red", detail: "lint failed" }], on: true };
-    await page.pass(60_100);
+    await page.pass(15_100);
     expect(asked()).toBe(before + 1);
     expect(branch("Screen").getAttribute("aria-label")).toContain("Blocked: lint failed");
     page.home.answers.supervisor_watch = new Error("unknown request");
     await page.pass(60_100);
     expect(branch("Screen").getAttribute("aria-label")).toContain("Blocked: lint failed");
+  });
+
+  it("has them read from GitHub as it opens, and when you come back to it", async () => {
+    await open();
+    const fresh = () => page.home.got("supervisor_watch").filter((m) => "fresh" in m && m.fresh).length;
+    expect(fresh()).toBe(1);
+    await page.pass(15_100);
+    expect(fresh()).toBe(1);
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(fresh()).toBe(1);
+    seen.mockRestore();
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(fresh()).toBe(2);
+    window.dispatchEvent(new Event("focus"));
+    expect(fresh()).toBe(3);
   });
 
   it("shows the supervisor's flag on a session", async () => {

@@ -157,6 +157,21 @@ pub(crate) struct SavedSteps {
     taken: Vec<(SessionId, Taken)>,
     /// Items a launch policy started, so none starts one again (backlog #708).
     launched: Vec<u32>,
+    /// The failed checks steps dealt with (backlog #800).
+    answered: HashMap<String, Answered>,
+}
+
+/// The failed checks of a pull request steps dealt with on its newest commit, by
+/// their links. A check that runs again gets a new link, so until then a read that
+/// shows one of these shows the failure a step already answered (backlog #800).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Answered {
+    head: String,
+    /// By any step.
+    checks: HashSet<String>,
+    /// By a rerun: a new result is on its way.
+    reran: HashSet<String>,
 }
 
 #[cfg(unix)]
@@ -262,6 +277,8 @@ pub(crate) struct Supervisor {
     automatic: HashSet<(String, StepAction, String)>,
     /// Steps policies took, by session, until the poll judges them.
     taken: HashMap<SessionId, Taken>,
+    /// By pull request.
+    answered: HashMap<String, Answered>,
     /// Reads the Context setting; tests set their own.
     pub(crate) context_on: Option<fn() -> bool>,
     /// Reads a run's attempt number (`run_attempt`); tests set their own.
@@ -297,6 +314,7 @@ impl Supervisor {
             automatic: self.automatic.iter().cloned().collect(),
             taken: self.taken.iter().map(|(id, t)| (*id, t.clone())).collect(),
             launched: Vec::new(),
+            answered: self.answered.clone(),
         }
     }
 
@@ -311,6 +329,7 @@ impl Supervisor {
         self.offers = saved.offers.into_iter().collect();
         self.automatic = saved.automatic.into_iter().collect();
         self.taken = saved.taken.into_iter().collect();
+        self.answered = saved.answered;
     }
 
     fn save(&self) {
@@ -353,6 +372,37 @@ impl Supervisor {
 
     fn rerun_spent(&self, pr: &str, head: &str) -> bool {
         !head.is_empty() && self.reruns.get(pr).is_some_and(|h| h == head)
+    }
+
+    /// `action` was taken on these failures of `pr` at `head`.
+    fn answer(&mut self, pr: &str, head: &str, failed: &[Check], action: StepAction) {
+        let a = self.answered.entry(pr.to_owned()).or_default();
+        if a.head != head {
+            *a = Answered {
+                head: head.to_owned(),
+                ..Answered::default()
+            };
+        }
+        let links = || {
+            failed
+                .iter()
+                .map(|c| c.url.clone())
+                .filter(|u| !u.is_empty())
+        };
+        a.checks.extend(links());
+        if action == StepAction::Rerun {
+            a.reran.extend(links());
+        }
+    }
+
+    /// Whether a step already dealt with every one of these failures; `reran`: with a
+    /// rerun, whose new result isn't in yet.
+    fn answered(&self, pr: &str, head: &str, failed: &[Check], reran: bool) -> bool {
+        let Some(a) = self.answered.get(pr).filter(|a| a.head == head) else {
+            return false;
+        };
+        let links = if reran { &a.reran } else { &a.checks };
+        !failed.is_empty() && failed.iter().all(|c| links.contains(&c.url))
     }
 
     /// Room for one more model call this hour; takes it.
@@ -453,6 +503,27 @@ fn rerunnable(failed: &[Check]) -> bool {
 }
 
 impl Registry {
+    /// Whether the failures `pr` shows aren't to be acted on yet: its other checks
+    /// still run (`Watching::early`), or these were rerun and the new result isn't in
+    /// (backlog #800). Never for a conflict.
+    pub(crate) fn too_early(&self, url: &str, pr: &Pr) -> bool {
+        let Pr::Open {
+            failed,
+            conflicts: None,
+            head,
+            ..
+        } = pr
+        else {
+            return false;
+        };
+        if failed.is_empty() {
+            return false;
+        }
+        let now = crate::context::now_secs();
+        self.watching.locked().early(url, now)
+            || (self.supervisor.locked()).answered(url, head, failed, true)
+    }
+
     /// After the poll flagged `session` at `seq` about `work`'s pull request:
     /// works out the step to offer, and offers it.
     pub(crate) async fn offer_step(
@@ -917,7 +988,9 @@ impl Registry {
             // count, `CI_RERUN_LIMIT`, stops it, in `run_step`.
             let again =
                 sup.automatic.contains(&key) && !(cancelled && step.action == StepAction::Rerun);
-            if !sup.context_on.unwrap_or(context_on)() || again {
+            let answered = offer.trigger() == Trigger::Red
+                && sup.answered(&offer.pr, &offer.head, &offer.failed, false);
+            if !sup.context_on.unwrap_or(context_on)() || again || answered {
                 return None;
             }
         }
@@ -1077,6 +1150,10 @@ impl Registry {
             }
         };
         let trigger = offer.trigger();
+        if trigger == Trigger::Red && matches!(action, StepAction::CiFix | StepAction::Rerun) {
+            let mut sup = self.supervisor.locked();
+            sup.answer(&offer.pr, &offer.head, &offer.failed, action);
+        }
         let mut fields = json!({
             "trigger": trigger.as_str(),
             "reason": offer.reason,
@@ -1421,6 +1498,25 @@ pub(crate) fn context_on() -> bool {
 
 /// Runs `gh` in `dir`: its stdout, or an error. Killed past `timeout`.
 pub(crate) fn gh(dir: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+    match run_gh(dir, args, timeout)? {
+        (out, None) => Ok(out),
+        (_, Some(err)) => bail!("{err}"),
+    }
+}
+
+/// `gh`'s JSON. A query GitHub answers only in part (an organization the user isn't
+/// signed in to) fails in `gh` too, with what it could read printed.
+pub(crate) fn gh_json(dir: &Path, args: &[&str], timeout: Duration) -> Result<serde_json::Value> {
+    let (out, err) = run_gh(dir, args, timeout)?;
+    match (serde_json::from_str(&out), err) {
+        (Ok(v), _) => Ok(v),
+        (Err(_), Some(err)) => bail!("{err}"),
+        (Err(e), None) => Err(e).context("gh didn't answer in JSON"),
+    }
+}
+
+/// Runs `gh` in `dir`: its stdout, and its stderr when it failed.
+fn run_gh(dir: &Path, args: &[&str], timeout: Duration) -> Result<(String, Option<String>)> {
     let mut child = Command::new("gh")
         .no_window()
         .args(args)
@@ -1442,14 +1538,15 @@ pub(crate) fn gh(dir: &Path, args: &[&str], timeout: Duration) -> Result<String>
         match child.try_wait()? {
             Some(status) => {
                 let out = reader.join().unwrap_or_default();
+                let out = String::from_utf8_lossy(&out).into_owned();
                 if !status.success() {
                     let mut err = String::new();
                     if let Some(mut e) = child.stderr.take() {
                         let _ = std::io::Read::read_to_string(&mut e, &mut err);
                     }
-                    bail!("{}", err.trim());
+                    return Ok((out, Some(err.trim().to_owned())));
                 }
-                return Ok(String::from_utf8_lossy(&out).into_owned());
+                return Ok((out, None));
             }
             None if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(50)),
             None => {

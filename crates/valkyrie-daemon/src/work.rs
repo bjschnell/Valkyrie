@@ -6,10 +6,9 @@
 use crate::worktree::{default_branch, git_out};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 pub use valkyrie_context::policy::Check;
-use valkyrie_proto::{Item, NoWindow};
+use valkyrie_proto::{Item, PrChecks};
 
 /// Longest a `gh` lookup may take; the answer is only for the record, so a slow
 /// network loses it rather than holding anything up.
@@ -93,6 +92,14 @@ impl Pr {
             head: String::new(),
             commit: String::new(),
             author: "me".into(),
+        }
+    }
+
+    /// Its URL, when there is one.
+    pub(crate) fn url(&self) -> Option<&str> {
+        match self {
+            Pr::Open { url, .. } | Pr::Merged { url, .. } | Pr::Closed { url } => Some(url),
+            Pr::None | Pr::Unknown => None,
         }
     }
 
@@ -343,72 +350,94 @@ fn item_dir(cwd: &Path, item: &Item) -> Option<PathBuf> {
     })
 }
 
+const VIEW: &str =
+    "state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,mergeCommit,author";
+
 /// Asks `gh` about a pull request, giving up after `timeout`: `which` is a
 /// branch of the repository `cwd` is in, or the pull request's URL.
 pub fn gh_pr(cwd: &Path, which: &str, timeout: Duration) -> Pr {
-    let child = Command::new("gh")
-        .no_window()
-        .args([
-            "pr",
-            "view",
-            which,
-            "--json",
-            "state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,mergeCommit,author",
-        ])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        return Pr::Unknown;
+    gh_view(cwd, which, timeout).0
+}
+
+/// `gh_pr`, with how far an open one's checks are.
+pub(crate) fn gh_view(cwd: &Path, which: &str, timeout: Duration) -> (Pr, Option<Checks>) {
+    let out = match crate::supervise::gh(cwd, &["pr", "view", which, "--json", VIEW], timeout) {
+        Ok(out) => out,
+        Err(e) if format!("{e:#}").contains("no pull requests found") => return (Pr::None, None),
+        Err(_) => return (Pr::Unknown, None),
     };
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < timeout => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Pr::Unknown;
-            }
-        }
+    match serde_json::from_str::<Value>(&out) {
+        Ok(v) => read_pr(&v, crate::session::now_ms() / 1000),
+        Err(_) => (Pr::Unknown, None),
     }
-    let Ok(out) = child.wait_with_output() else {
-        return Pr::Unknown;
+}
+
+/// How far the checks on a pull request are, from one read of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Checks {
+    pub said: PrChecks,
+    /// One is running, or the last finished so lately that a job waiting for it may
+    /// not be listed yet (`GAP_SECS`).
+    pub running: bool,
+}
+
+/// A job behind another's `needs:` is listed seconds after that one is done. Until
+/// this long after the last check finished, nothing running doesn't mean all passed.
+const GAP_SECS: u64 = 20;
+
+/// A check run is done once it's COMPLETED; a commit status while PENDING or
+/// EXPECTED isn't.
+fn unfinished(c: &Value) -> bool {
+    c["status"].as_str().is_some_and(|s| s != "COMPLETED")
+        || matches!(c["state"].as_str(), Some("PENDING" | "EXPECTED"))
+}
+
+/// How far the checks in `rollup` are, without those a later run replaced.
+fn checks(rollup: &[&Value], runs: &[WorkflowRun], now: u64) -> Checks {
+    let secs = |c: &Value, key: &str| -> Option<u64> {
+        let at: jiff::Timestamp = check_time(c, key)?.parse().ok()?;
+        u64::try_from(at.as_second()).ok()
     };
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return if err.contains("no pull requests found") {
-            Pr::None
-        } else {
-            Pr::Unknown
-        };
+    let counted: Vec<&Value> = rollup
+        .iter()
+        .copied()
+        .filter(|c| !superseded(c, runs))
+        .collect();
+    let done = counted.iter().filter(|c| !unfinished(c)).count();
+    // One that ended in this clock's future says nothing: the clocks differ.
+    let just_ended = counted
+        .iter()
+        .filter_map(|c| secs(c, "completedAt"))
+        .any(|end| end + GAP_SECS > now && end <= now + GAP_SECS);
+    Checks {
+        said: PrChecks {
+            done: done as u32,
+            total: counted.len() as u32,
+            started_at: counted.iter().filter_map(|c| secs(c, "startedAt")).min(),
+        },
+        running: done < counted.len() || just_ended,
     }
-    serde_json::from_slice::<Value>(&out.stdout).map_or(Pr::Unknown, |v| parse_pr(&v))
 }
 
 /// `gh pr view --json state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,mergeCommit,author`,
-/// read.
-fn parse_pr(v: &Value) -> Pr {
+/// read at `now`, with how far an open one's checks are.
+pub(crate) fn read_pr(v: &Value, now: u64) -> (Pr, Option<Checks>) {
     let url = v["url"].as_str().unwrap_or("").to_owned();
     match v["state"].as_str() {
         Some("OPEN") => {}
         Some("MERGED") => {
             let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
-            return Pr::Merged {
+            let merged = Pr::Merged {
                 url,
                 base: text(&v["baseRefName"]),
                 head: text(&v["headRefOid"]),
                 commit: text(&v["mergeCommit"]["oid"]),
                 author: text(&v["author"]["login"]),
             };
+            return (merged, None);
         }
-        Some("CLOSED") => return Pr::Closed { url },
-        _ => return Pr::Unknown,
+        Some("CLOSED") => return (Pr::Closed { url }, None),
+        _ => return (Pr::Unknown, None),
     }
     // A check run has a conclusion once it's done; a commit status, a state.
     const FAILED: &[&str] = &[
@@ -464,17 +493,9 @@ fn parse_pr(v: &Value) -> Pr {
             }
         })
         .collect();
-    // A check run is done once it's COMPLETED; a commit status while PENDING or
-    // EXPECTED isn't.
-    let running = v["statusCheckRollup"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|c| {
-            c["status"].as_str().is_some_and(|s| s != "COMPLETED")
-                || matches!(c["state"].as_str(), Some("PENDING" | "EXPECTED"))
-        });
-    let settled = !running && matches!(v["mergeable"].as_str(), Some("MERGEABLE" | "CONFLICTING"));
+    let checks = checks(&rollup, &runs, now);
+    let settled =
+        !checks.running && matches!(v["mergeable"].as_str(), Some("MERGEABLE" | "CONFLICTING"));
     let conflicts = (v["mergeable"].as_str() == Some("CONFLICTING")).then(|| {
         v["baseRefName"]
             .as_str()
@@ -482,14 +503,15 @@ fn parse_pr(v: &Value) -> Pr {
             .unwrap_or("its base branch")
             .to_owned()
     });
-    Pr::Open {
+    let open = Pr::Open {
         url,
         failed,
         conflicts,
         head: v["headRefOid"].as_str().unwrap_or("").to_owned(),
         settled,
         author: v["author"]["login"].as_str().unwrap_or("").to_owned(),
-    }
+    };
+    (open, Some(checks))
 }
 
 /// One GitHub Actions run's checks on a commit, without the ones it skipped: those
@@ -607,6 +629,11 @@ fn actions_run(url: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    fn parse_pr(v: &Value) -> Pr {
+        read_pr(v, 0).0
+    }
     use std::path::PathBuf;
 
     /// A repository on `main` with one commit, and a bare `origin` beside it.
@@ -1358,5 +1385,59 @@ mod tests {
         std::fs::write(other.join("a.txt"), "dirty").unwrap();
         let (state, ..) = state_for(&piece, Some(&item), Some(&other), &lookup).unwrap();
         assert_eq!(state, State::Clean);
+    }
+
+    /// Ten seconds past 2027-01-01T00:10:00Z, and how far `rollup` is then.
+    fn so_far(rollup: Value) -> Checks {
+        let v = json!({"state": "OPEN", "url": "u", "statusCheckRollup": rollup});
+        read_pr(&v, 1_798_762_210).1.unwrap()
+    }
+
+    #[test]
+    fn checks_say_how_many_are_done_and_since_when() {
+        let run = |n: u64, status: &str, start: &str, end: &str| {
+            json!({"name": format!("job {n}"), "workflowName": "CI", "status": status,
+                "startedAt": start, "completedAt": end,
+                "detailsUrl": format!("https://github.com/o/r/actions/runs/1/job/{n}")})
+        };
+        const NEVER: &str = "0001-01-01T00:00:00Z";
+        let got = so_far(json!([
+            run(1, "COMPLETED", "2027-01-01T00:02:00Z", "2027-01-01T00:03:00Z"),
+            run(2, "IN_PROGRESS", "2027-01-01T00:03:05Z", NEVER),
+            run(3, "QUEUED", NEVER, NEVER),
+            {"context": "bamboo", "state": "SUCCESS", "startedAt": "2027-01-01T00:01:00Z"},
+            {"context": "slow", "state": "PENDING", "startedAt": "2027-01-01T00:04:00Z"},
+        ]));
+        let said = PrChecks {
+            done: 2,
+            total: 5,
+            started_at: Some(1_798_761_660),
+        };
+        assert_eq!((got.said, got.running), (said, true));
+
+        // None running, but one ended seconds ago: the job behind it may be coming.
+        let ended = |at: &str| so_far(json!([run(1, "COMPLETED", "2027-01-01T00:02:00Z", at)]));
+        assert!(ended("2027-01-01T00:10:05Z").running);
+        assert!(!ended("2027-01-01T00:09:00Z").running);
+        // A clock far behind GitHub's would never see it end.
+        assert!(!ended("2027-01-01T00:20:00Z").running);
+
+        let none = so_far(json!([]));
+        assert_eq!((none.said.total, none.running), (0, false));
+    }
+
+    #[test]
+    fn a_replaced_run_isnt_counted() {
+        let run = |id: u64, start: &str, end: &str| {
+            json!({"name": "test", "workflowName": "CI", "status": "COMPLETED",
+                "conclusion": "SUCCESS", "startedAt": start, "completedAt": end,
+                "detailsUrl": format!("https://github.com/o/r/actions/runs/{id}/job/1")})
+        };
+        let got = so_far(json!([
+            run(1, "2027-01-01T00:01:00Z", "2027-01-01T00:02:00Z"),
+            run(2, "2027-01-01T00:03:00Z", "2027-01-01T00:04:00Z"),
+        ]));
+        assert_eq!((got.said.done, got.said.total), (1, 1));
+        assert_eq!(got.said.started_at, Some(1_798_761_780));
     }
 }

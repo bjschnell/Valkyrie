@@ -109,7 +109,9 @@ pub use repos::{
 };
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
 pub use search::{SearchField, SearchHit, SearchResults};
-pub use supervisor::{PieceReview, PrReview, PrState, SupervisorEntry, WatchedPr};
+pub use supervisor::{
+    Approval, PieceReview, PrApproval, PrChecks, PrReview, PrState, SupervisorEntry, WatchedPr,
+};
 pub use wiki::{WikiListing, WikiPage};
 pub use work_step::{
     ItemSteps, NewImage, NewStep, StepApproval, StepKind, StepOutcome, StepProof, StepSession,
@@ -898,6 +900,11 @@ pub enum ClientMsg {
     /// `SupervisorWatch`.
     SupervisorWatch {
         req: ReqId,
+        /// Read them from GitHub first, unless that was done seconds ago: the view
+        /// that shows them opened or came back into focus (backlog #800). An older
+        /// daemon answers with its last read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     /// The agents held back for want of memory (backlog #593), as
     /// `ServerMsg::Memory` pushes them. Replies `Memory`.

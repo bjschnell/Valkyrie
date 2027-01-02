@@ -666,6 +666,44 @@ async fn cancelled_checks_are_rerun_by_the_user_three_times_a_push() {
     assert_eq!(w.calls("").len(), 3, "only the reruns: {}", w.read("calls"));
 }
 
+/// However often the poll reads a failure, a policy acts on it once (backlog #800):
+/// after its rerun, the old result is still what GitHub shows for a while, and isn't
+/// one to fix. Only the new run's is, once.
+#[tokio::test]
+async fn a_failure_read_many_times_gets_one_step() {
+    let Some(dir) = alone("a_failure_read_many_times_gets_one_step") else {
+        return;
+    };
+    let w = World::new(dir);
+    w.policy("template: rerun\non: red");
+    w.policy("template: ci-fix\non: red");
+    w.put("passed", "test\n");
+    let p = w.piece(1);
+    let of_job = |job: u64| Check {
+        url: format!("https://github.com/o/r/actions/runs/7/job/{job}"),
+        ..check("ci / test", Some(7))
+    };
+    w.red(&p, "h1", &[of_job(1)]).await;
+    for _ in 0..4 {
+        p.turn();
+        let flag = w.red(&p, "h1", &[of_job(1)]).await;
+        assert!(flag.is_none(), "the user isn't asked either: {flag:?}");
+    }
+    p.turn();
+    assert_eq!(w.calls("run rerun"), ["run rerun 7 --failed"]);
+    assert_eq!(w.recorded().len(), 1, "{:?}", w.recorded());
+
+    // The rerun failed too: a new result, for the agent.
+    for _ in 0..5 {
+        w.red(&p, "h1", &[of_job(2)]).await;
+        p.turn();
+    }
+    p.heard("ci-fix").await;
+    assert_eq!(w.calls("run rerun").len(), 1);
+    let taken: Vec<_> = w.recorded().into_iter().map(|(_, t, _)| t).collect();
+    assert_eq!(taken, [StepAction::Rerun, StepAction::CiFix]);
+}
+
 /// `ci: gh` reruns cancelled checks and fixes red ones without asking; what's
 /// past a limit is the user's.
 #[tokio::test]

@@ -2,7 +2,9 @@ import { useEffect } from "react";
 import { HistoryTabs } from "./Nav";
 import type { WatchedPr } from "../proto";
 import { base, itemNo } from "../lib/backlog";
-import { watchLine } from "../lib/supervisor";
+import { HOME } from "../lib/fleet";
+import { useReadPrs } from "../lib/readPrs";
+import { progress, watchLine } from "../lib/supervisor";
 import { openOrchestrator, supervisorLog, supervisorWatch, useApp } from "../store";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
@@ -60,8 +62,7 @@ const STATE_LABEL: Record<WatchedPr["state"], string> = {
 /**
  * What the supervisor watches (backlog #181): each open PR its poll read, in the
  * order to merge each repository's (backlog #215), with why and whom it collides
- * with, and when the poll reads them next. Read again
- * every minute while the page is open, since the poll runs every five.
+ * with, where its review and checks are, and when the poll reads them next.
  */
 function PullRequests({ refresh }: { refresh: number }) {
   const items = useApp((s) => s.items);
@@ -71,27 +72,31 @@ function PullRequests({ refresh }: { refresh: number }) {
   useEffect(() => {
     if (status !== "open") return;
     if (refresh) void reload();
-    const every = setInterval(() => void reload(), 60_000);
-    return () => clearInterval(every);
   }, [status, refresh, reload]);
+  // `useCached` loads what the daemon has as the page opens.
+  useReadPrs(status === "open", HOME, (fresh) => {
+    if (!fresh) return void reload();
+    supervisorWatch(HOME, true).then(reload, () => undefined);
+  });
+  const prs = watch?.prs.filter((p) => !p.theirs) ?? [];
   return (
     <section>
       <h2 className="section-title">
-        Pull requests <span className="count">{watch?.prs.length ?? ""}</span>
+        Pull requests <span className="count">{watch ? prs.length : ""}</span>
       </h2>
-      {watch && <div className="supervisor-watch-line">{watchLine(watch, now)}</div>}
+      {watch && <div className="supervisor-watch-line">{watchLine({ ...watch, prs }, now)}</div>}
       {failed && !watch && <ErrorState what="the pull requests it watches" why={failed} onRetry={reload} />}
       {!failed && !watch && <Loading rows={2} />}
-      {watch && watch.on && watch.prs.length === 0 && (
+      {watch && watch.on && prs.length === 0 && (
         <EmptyState
           title="No open pull request of yours"
           hint="It watches the ones you open."
           action={{ label: "Open the backlog", run: () => (location.hash = "#/backlog") }}
         />
       )}
-      {watch && watch.prs.length > 0 && (
+      {prs.length > 0 && (
         <ol className="supervisor-log supervisor-watch">
-          {watch.prs.map((p) => (
+          {prs.map((p) => (
             <li key={p.url}>
               <span className={`supervisor-state state-${p.state}`}>
                 {p.order !== undefined && <span className="supervisor-order">{p.order}.</span>}
@@ -101,6 +106,7 @@ function PullRequests({ refresh }: { refresh: number }) {
                 <a href={p.url} target="_blank" rel="noreferrer">
                   {p.detail}
                 </a>
+                {progress(p, now) && <span className="supervisor-merge-note">{progress(p, now)}</span>}
                 {p.merge_note && <span className="supervisor-merge-note">{p.merge_note}</span>}
               </span>
               <span className="supervisor-repo">

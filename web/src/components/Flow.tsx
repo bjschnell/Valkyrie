@@ -3,6 +3,7 @@ import { BRIEF_AGENTS, base, inRepo, kept, startAgent, type BriefAgent, type Rep
 import { AHEAD_DRAWN, STAGES, aheadWord, flagsIn, flow, flowLine, handover, handoverUnstarted, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
 import { HOME, sessionHash } from "../lib/fleet";
 import { featureHash, HASH } from "../lib/routes";
+import { useReadPrs } from "../lib/readPrs";
 import { tiles, tilesIn, type TileGroup } from "../lib/tiles";
 import { age } from "../lib/time";
 import type { Item, QueueItem, WatchedPr } from "../proto";
@@ -11,9 +12,6 @@ import { usePicked } from "./HostPicker";
 import { ReviewsCheck, useReviewed } from "./Reviews";
 import { Whose } from "./Whose";
 
-/** How often the open pull requests' state is asked for again: the daemon's own
- * poll is every five minutes, and an item changing asks at once. */
-const PRS_EVERY = 60_000;
 const NO_QUEUE: QueueItem[] = [];
 
 /** The picked host's work in flight (#538), in one repository or all: as rows, and as
@@ -25,22 +23,27 @@ export function useFlow(repo: RepoFilter, shown: boolean): { panels: Panel[]; gr
   const boot = useApp((s) => bootOn(s, host));
   const queue = useApp((s) => (host === HOME ? s.queue : (s.hosts[host]?.queue ?? NO_QUEUE)));
   const [prs, setPrs] = useState<WatchedPr[]>([]);
+  // An answer about another host, or from before this was hidden, is dropped.
+  const asked = useRef({});
   useEffect(() => setPrs([]), [host]);
   useEffect(() => {
-    if (!shown) return;
-    let stale = false;
-    // Without an answer (an older daemon), a PR reads as open and no more.
-    const read = () => supervisorWatch(host).then((w) => stale || setPrs(w.prs), () => {});
-    void read();
-    const every = setInterval(read, PRS_EVERY);
-    return () => {
-      stale = true;
-      clearInterval(every);
-    };
-  }, [host, shown, items]);
+    asked.current = {};
+  }, [host, shown]);
+  // Without an answer (an older daemon), a PR reads as open and no more.
+  const read = (fresh: boolean) => {
+    const at = asked.current;
+    supervisorWatch(host, fresh).then((w) => at === asked.current && setPrs(w.prs), () => {});
+  };
+  useReadPrs(shown, host, read);
+  // An item that changed may name a new one.
+  const had = useRef(items);
+  useEffect(() => {
+    if (shown && had.current !== items) read(false);
+    had.current = items;
+  }, [shown, items]);
   return useMemo(() => {
     const flags = flagsIn(queue);
-    // Read again at least every `PRS_EVERY`, with the PRs.
+    // Worked out again whenever the PRs are read.
     const seen = { items, sessions, boot, flags, prs, now: Date.now() };
     const panels = flow(seen);
     return { panels: panels.filter((p) => inRepo(p.root, repo)), groups: tilesIn(tiles(seen, panels), repo) };

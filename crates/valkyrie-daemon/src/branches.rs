@@ -113,7 +113,9 @@ impl Registry {
                 .quiet
                 .get(&key)
                 .is_some_and(|(head, at)| *head == first.head && at.elapsed() < QUIET_FOR);
-            if cached {
+            // The search for the user's pull requests has a new one without asking.
+            let found = |w: &crate::watching::Watching| w.mine.on_branch(&key.0, &key.1).is_some();
+            if cached && !found(&self.watching.locked()) {
                 continue;
             }
             let ask = lookup.clone();
@@ -197,6 +199,9 @@ impl Registry {
             let Some(summary) = pr_summary(&url, failed, conflicts.as_deref()) else {
                 continue;
             };
+            if self.too_early(&url, &pr) {
+                continue;
+            }
             for place in &places {
                 let Ok(session) = self.get(place.session) else {
                     continue;

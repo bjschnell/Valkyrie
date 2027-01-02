@@ -35,6 +35,8 @@ hooked: boolean,
  */
 resets_at?: number | null, };
 
+export type Approval = "draft" | "waiting" | "changes_requested" | "approved" | "not_needed";
+
 /**
  * An ask waiting on the user.
  */
@@ -260,7 +262,13 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "read_step_image", req: number, id: number, name: string, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
   | { "t": "supervisor_log", req: number, }
-  | { "t": "supervisor_watch", req: number, }
+  | { "t": "supervisor_watch", req: number, 
+/**
+ * Read them from GitHub first, unless that was done seconds ago: the view
+ * that shows them opened or came back into focus (backlog #800). An older
+ * daemon answers with its last read.
+ */
+fresh?: boolean, }
   | { "t": "memory", req: number, }
   | { "t": "supervise", req: number, on: boolean | null, }
   | { "t": "web_server", req: number, on: boolean | null, }
@@ -2186,6 +2194,30 @@ older: number,
 unsaid: number, };
 
 /**
+ * Where a pull request's review by people stands.
+ */
+export type PrApproval = { state: Approval, 
+/**
+ * Who it waits for: logins and teams. Empty when nobody was asked, and in any
+ * state but `Waiting`.
+ */
+from?: Array<string>, };
+
+/**
+ * The checks on a pull request's newest commit, commit statuses included.
+ */
+export type PrChecks = { done: number, 
+/**
+ * Those GitHub lists so far: a job that waits for another shows up once that
+ * one is done. None: 0.
+ */
+total: number, 
+/**
+ * When the first started, seconds since the epoch; `None` while none has.
+ */
+started_at?: number | null, };
+
+/**
  * The checks of the item a pull request is for, with their proof.
  */
 export type PrProof = { 
@@ -3350,7 +3382,21 @@ merge_note?: string | null,
  * Where the review of a feature's piece is (backlog #571); `None` when it
  * gets none (optional, so no protocol bump).
  */
-review?: PieceReview | null, };
+review?: PieceReview | null, 
+/**
+ * How far its checks are (backlog #800; this and the fields below are
+ * optional, so no protocol bump).
+ */
+checks?: PrChecks | null, 
+/**
+ * Where its review by people stands on GitHub.
+ */
+approval?: PrApproval | null, 
+/**
+ * Somebody else opened it: it's read for the item that names it, and isn't one
+ * of the user's open pull requests to list.
+ */
+theirs?: boolean, };
 
 /**
  * What the daemon's web server is doing.
