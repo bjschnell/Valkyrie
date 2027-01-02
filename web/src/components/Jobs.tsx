@@ -39,6 +39,7 @@ import { age } from "../lib/time";
 import { COMMON, cronWords } from "../lib/schedule";
 import { repoChoices } from "../lib/repos";
 import { useRepos } from "./Repos";
+import { composing } from "../lib/keys";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
 import { answerJob, jobAct, jobProposalsOn, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
@@ -497,7 +498,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           void save();
-        } else if (e.key === "Escape") back();
+        } else if (e.key === "Escape" && !composing(e)) back();
       }}
     >
       <header className="topbar">

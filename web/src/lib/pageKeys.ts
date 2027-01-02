@@ -5,6 +5,7 @@
 import { useEffect, useRef } from "react";
 import { PAGE_KEYS, type KeyedPage } from "../lib/shortcuts";
 import { keyed } from "./input";
+import { composing } from "./keys";
 
 /** Whether a press is a shortcut of the browser's or the system's, not a plain key.
  * AltGr reads as Ctrl+Alt on Windows, and some layouts type `<`, `>` or `/` with it:
@@ -38,7 +39,7 @@ export function usePageKeys<P extends KeyedPage>(
       const { actions, opts } = latest.current;
       if ((typeof opts.off === "function" ? opts.off(e.key) : opts.off) || chorded(e)) return;
       if ((e.target as HTMLElement).closest("textarea, input, select, [contenteditable]")) {
-        if (opts.blurOnEscape && e.key === "Escape") (e.target as HTMLElement).blur();
+        if (opts.blurOnEscape && e.key === "Escape" && !composing(e)) (e.target as HTMLElement).blur();
         return;
       }
       if (e.key === "Enter" && tabbed !== null && e.target === tabbed) return;

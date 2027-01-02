@@ -2,7 +2,7 @@
 // The Docs page: the list, a doc with its comments, light editing, its history,
 // and deleting it and getting it back.
 import { afterEach, describe, expect, it } from "vitest";
-import { closePage, fireEvent, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { closePage, fireEvent, NOON, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
 
 const SECS = NOON / 1000;
@@ -241,6 +241,16 @@ describe("its comments", () => {
     await page.pass();
     expect(page.home.got("comment_doc")).toEqual([{ t: "comment_doc", key: "7", text: "Shorter" }]);
     expect(page.toast()).toContain("isn't running");
+  });
+
+  it("aren't dropped by an input method's Escape", async () => {
+    await view();
+    await page.click("Comment");
+    await page.fill(field(), "日本");
+    pickWord(field(), "Escape");
+    await page.pass();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(field().value).toBe("日本");
   });
 
   it("keep what you wrote when it didn't go", async () => {

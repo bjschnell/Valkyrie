@@ -2,7 +2,7 @@
 // The Jobs section: every machine's jobs, one job's page and what you can do
 // with it, adding and editing one, and the card for one an agent proposed.
 import { afterEach, describe, expect, it } from "vitest";
-import { closePage, NOON, openPage, screen, agent, within, type Page, type Size } from "../screen.testkit";
+import { closePage, NOON, openPage, pickWord, screen, agent, within, type Page, type Size } from "../screen.testkit";
 import type { Daemon } from "../store.testkit";
 
 const claude = { kind: "agent", agent: "claude", model: "haiku", prompt: "Read the news", env: { file: "/home/u/haiku.env" } };
@@ -380,6 +380,15 @@ describe("adding or editing one", () => {
     expect(page.hash()).toBe("");
     await page.press("{Escape}");
     expect(page.hash()).toBe("#/jobs");
+  });
+
+  it("isn't left by an input method's Escape", async () => {
+    await form();
+    await page.fill(field("Prompt"), "日本");
+    pickWord(field("Prompt"), "Escape");
+    await page.pass();
+    expect(page.hash()).toBe("");
+    expect(field("Prompt").value).toBe("日本");
   });
 
   it("can put a new one on another machine", async () => {

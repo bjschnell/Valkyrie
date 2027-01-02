@@ -363,6 +363,13 @@ describe("writing to it", () => {
     expect(box().value).toBe("日本");
   });
 
+  it("keeps the keyboard on an input method's Escape", async () => {
+    await open();
+    await page.fill(box(), "日本");
+    pickWord(box(), "Escape");
+    expect(document.activeElement).toBe(box());
+  });
+
   it("opens on the draft you left, and lets go of the keyboard with Escape", async () => {
     await open({ ready: (p) => p.local.setItem("valk.draft.1", "half") });
     expect(box().value).toBe("half");

@@ -286,6 +286,13 @@ describe("the search", () => {
     expect(page.hash()).toBe("#/chat/p/1-1");
   });
 
+  it("keeps the keyboard in the search on an input method's Escape", async () => {
+    await open();
+    await page.fill(search(), "日本");
+    pickWord(search(), "Escape");
+    expect(document.activeElement).toBe(search());
+  });
+
   it("says why it failed, but not once you've typed on", async () => {
     await open({ ready: (p) => (p.home.answers.search = new Error("no index")) });
     await page.fill(search(), "soup");
@@ -334,6 +341,13 @@ describe("an ended chat", () => {
     await page.pass();
     expect(page.home.got("resume")).toEqual([]);
     expect(reply().value).toBe("日本");
+  });
+
+  it("keeps the keyboard in the reply on an input method's Escape", async () => {
+    await open(setup, { past: "1-1" });
+    await page.fill(reply(), "日本");
+    pickWord(reply(), "Escape");
+    expect(document.activeElement).toBe(reply());
   });
 
   it("keeps your reply when it can't start", async () => {

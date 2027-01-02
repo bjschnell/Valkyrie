@@ -32,6 +32,7 @@ import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
 import { Back } from "./icons";
 import { Markdown, type BlockComments } from "./Markdown";
+import { composing } from "../lib/keys";
 import { usePageKeys } from "../lib/pageKeys";
 import { newer, useReread } from "../lib/reread";
 
@@ -462,7 +463,7 @@ function Composer({
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
               void send();
-            } else if (e.key === "Escape") {
+            } else if (e.key === "Escape" && !composing(e)) {
               e.preventDefault();
               onCancel();
             }
