@@ -878,13 +878,7 @@ impl App {
                     let ended = running.into_iter().find(|&id| {
                         self.view.iter().chain(&self.others).any(|v| v.id == id && v.exited.is_some())
                     });
-                    self.mini_reap().await;
-                    self.jobs_follow().await;
-                    if let Some(id) = ended {
-                        self.on_ended(id).await;
-                    } else if queue_changed {
-                        self.refresh().await;
-                    }
+                    self.after_pushes(ended, queue_changed).await;
                     if pushes.take_lagged() {
                         self.resync().await;
                     }
@@ -7132,6 +7126,23 @@ impl App {
                 self.say(format!("{failed}: {e:#}"));
                 true
             }
+        }
+    }
+
+    /// What a burst of pushes leaves to read: `ended` is a session of the open tab that
+    /// exited in it, `changed` is whether `on_push` said so of any of them.
+    async fn after_pushes(&mut self, ended: Option<SessionId>, changed: bool) {
+        self.mini_reap().await;
+        self.jobs_follow().await;
+        if let Some(id) = ended {
+            self.on_ended(id).await;
+        } else if changed {
+            self.refresh().await;
+        }
+        // The selected item may have changed with no key pressed (backlog #814).
+        if changed {
+            self.follow_tile();
+            self.backlog_facts().await;
         }
     }
 
@@ -15417,6 +15428,51 @@ mod tests {
         app.items[0].steps.as_mut().unwrap().count = 2;
         app.backlog_facts().await;
         assert_eq!(asked(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pushed list that changes the selected item has its steps read again, with no
+    /// key pressed: accepting it, or an agent recording one (backlog #814).
+    #[tokio::test]
+    async fn a_pushed_list_rereads_the_selected_items_steps() {
+        let dir = std::env::temp_dir().join(format!("valk-tui-reread-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![]).await;
+        let mut item = backlog::tests::item(1, 1);
+        item.steps = Some(valkyrie_proto::ItemSteps {
+            count: 1,
+            ..Default::default()
+        });
+        app.items = vec![item.clone()];
+        app.backlog = Some(backlog::Page::default());
+        app.backlog_facts().await;
+        let asked = || {
+            let sent = sent.lock().unwrap();
+            let steps = |m: &&_| matches!(m, valkyrie_proto::ClientMsg::ItemSteps { .. });
+            sent.iter().filter(steps).count()
+        };
+        assert_eq!(asked(), 1);
+
+        let mut accepted = item.clone();
+        accepted.updated += 1;
+        let mut recorded = accepted.clone();
+        recorded.steps.as_mut().unwrap().count = 2;
+        // The last one changes nothing of it: nothing to ask.
+        for (now, asks) in [(&accepted, 2), (&recorded, 3), (&recorded, 3)] {
+            let push = ServerMsg::Items {
+                items: vec![now.clone()],
+                launches: vec![],
+            };
+            let changed = app.on_push(push).unwrap();
+            app.after_pushes(None, changed).await;
+            let page = app.backlog.as_ref().unwrap();
+            let read = page.steps.as_ref().map(|l| l.key);
+            assert_eq!(
+                read,
+                work_steps::key(now),
+                "what was read is of the item now"
+            );
+            assert_eq!(asked(), asks);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
