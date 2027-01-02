@@ -448,8 +448,7 @@ impl View {
                 "move around it, as the arrows do",
             )
             .key("esc", "back");
-        let block = crate::panel(title, t, true)
-            .title_bottom(keysheet::footer(&keys, rect, t).left_aligned());
+        let block = keysheet::on_border(crate::panel(title, t, true), &keys, rect, t);
         frame.render_widget(Clear, rect);
         frame.render_widget(block, rect);
         self.rooms[1].set(inner);
@@ -900,5 +899,31 @@ mod tests {
         assert_eq!(w.keys(b"\x1b"), Went::Stays);
         assert!(!w.view.is_big());
         assert_eq!(w.keys(b"\x1b"), Went::Closed);
+    }
+
+    #[test]
+    fn at_full_size_the_way_to_its_keys_is_whole_inside_the_border() {
+        let ready = Ready {
+            width: 3000,
+            height: 1000,
+            own: (3000, 1000),
+            png: Vec::new(),
+        };
+        let view = View {
+            title: "After".into(),
+            big: true,
+            copies: [None, Some(Copy { ready, n: 1 })],
+            ..View::default()
+        };
+        let screen = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(screen).unwrap();
+        keysheet::begin(Some("^\\".into()));
+        let drawn = |f: &mut ratatui::Frame| view.draw_big(f, f.area(), &crate::theme::DRACULA);
+        let buffer = terminal.draw(drawn).unwrap().buffer.clone();
+        let row = |y| -> String { (0..100).map(|x| buffer[(x, y)].symbol()).collect() };
+        let foot = (0..30).map(row).find(|r| r.contains('╰')).unwrap();
+        let foot = foot.trim();
+        assert!(foot.starts_with("╰ esc back "), "{foot}");
+        assert!(foot.ends_with(" ? keys ╯"), "{foot}");
     }
 }
