@@ -38,8 +38,10 @@ paired devices. A detached process can write that command line itself (#322).
    start time (`valkyrie_daemon::web::server`). Only a peer with that pid and
    that start time counts as the bridge. A command line proves nothing, and a
    pid reused by another process has another start time. That closes #322's
-   spoof. As before, an agent above the daemon itself (one an agent's
-   shell started, a verify run's) still makes the bridge count as that agent.
+   spoof. The bridge speaks for the paired devices whoever started the
+   daemon, so an agent's shell above it doesn't count (#327). On a `--dev`
+   daemon it does: anyone can use `dev-token` there (ADR-0010), so a verify
+   run's bridge still counts as the agent that started it.
 4. **Handoff.** An upgrade re-execs the daemon in place, so the child is still
    its child. The new image adopts it from `<state>/web/managed`, as since
    #318. The child itself follows the upgrade by re-execing as the daemon's new

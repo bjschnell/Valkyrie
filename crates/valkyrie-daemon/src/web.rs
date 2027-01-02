@@ -48,6 +48,10 @@ static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
 /// The server the keeper runs now: its pid, and when that process started.
 static SERVER: Mutex<Option<(i32, u64)>> = Mutex::new(None);
 
+/// Held by a test that names the server, since they share `SERVER`.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) static ONE_SERVER: Mutex<()> = Mutex::new(());
+
 /// The keeper names the server it just started or adopted, or None once it's
 /// gone. A pid whose start can't be read names nobody.
 pub fn server(pid: Option<u32>) {
@@ -507,6 +511,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn only_the_server_the_keeper_named_is_the_bridge() {
+        let _one = crate::lock::Locked::locked(&ONE_SERVER);
         let mut child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()

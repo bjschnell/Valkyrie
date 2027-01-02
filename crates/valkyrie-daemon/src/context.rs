@@ -146,6 +146,19 @@ impl Registry {
         if peer.started.is_none() || foreground::started(peer.pid) != peer.started {
             return Caller::agent("unknown");
         }
+        // The daemon's own web server, pinned by its start, speaks for the devices
+        // the user paired, whoever started the daemon: asked before the agents and
+        // sessions above it (backlog #327). Not a `--dev` daemon's, which lets
+        // anyone in with the public `dev-token`: below, it's told by what's above it.
+        let server = crate::web::is_server(peer.pid, peer.started);
+        if server && !self.dev {
+            return Caller {
+                agent: None,
+                session: None,
+                bridge: true,
+                desktop: false,
+            };
+        }
         let sessions: Vec<Arc<Session>> = self.all().into_iter().filter(|s| !s.exited()).collect();
         let by_pid: HashMap<i32, &Arc<Session>> = sessions
             .iter()
@@ -201,8 +214,8 @@ impl Registry {
             None if closed => Some("a process from a closed session".into()),
             // A terminal of its own: someone at a keyboard.
             None if tty.is_some() => None,
-            // The daemon's own web server, pinned by its start.
-            None if crate::web::is_server(peer.pid, peer.started) => {
+            // A `--dev` daemon's web server, with no agent above it.
+            None if server => {
                 bridge = true;
                 None
             }
@@ -892,6 +905,88 @@ mod tests {
             s.kill();
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The daemon's web server speaks for the devices the user paired, whoever
+    /// started the daemon (backlog #327): an agent's shell, or one in a session
+    /// that has closed since. A `--dev` daemon's takes the public `dev-token`,
+    /// so there it still counts as the agent above it (ADR-0010).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn paired_devices_are_the_user_when_an_agents_shell_started_the_daemon() {
+        use std::io::BufRead as _;
+        use std::os::unix::process::CommandExt as _;
+        let _one = crate::web::ONE_SERVER.locked();
+        let dir = std::env::temp_dir().join(format!("valkyrie-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let registry = |name: &str, dev: bool| {
+            let dir = dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (registry, _) = crate::new_registry(
+                dir.join("v.sock"),
+                &dir.join("state"),
+                Path::new("/bin/true"),
+                1,
+                0,
+                7,
+                dev,
+            )
+            .unwrap();
+            registry
+        };
+        let (real, dev) = (registry("real", false), registry("dev", true));
+        // A `claude` with the web server below it, as the daemon it started has.
+        let mut claude = std::process::Command::new("sh")
+            .arg0("claude")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!; wait"])
+            .env_remove("VALK_SESSION")
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(claude.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let under_claude: i32 = line.trim().parse().unwrap();
+        let from_closed = left_behind("999", Some(1), &dir.join("real/v.sock"));
+        let who = |registry: &Registry, pid: i32| {
+            registry.caller(Some(Peer {
+                pid,
+                started: foreground::started(pid),
+            }))
+        };
+
+        // Any other process there is the agent's.
+        let other = who(&real, under_claude);
+        assert_eq!(
+            (other.agent.as_deref(), other.bridge),
+            (Some("claude"), false)
+        );
+
+        for pid in [under_claude, from_closed] {
+            crate::web::server(Some(pid as u32));
+            let bridge = who(&real, pid);
+            assert_eq!((bridge.agent.as_deref(), bridge.bridge), (None, true));
+            bridge.vouch("changing the web server").unwrap();
+            // For its devices, not for a pairing of its own.
+            assert!(bridge.vouch_in_person("pairing a phone").is_err());
+        }
+        crate::web::server(Some(under_claude as u32));
+        let public = who(&dev, under_claude);
+        assert_eq!(
+            (public.agent.as_deref(), public.bridge),
+            (Some("claude"), false)
+        );
+        crate::web::server(None);
+
+        // SAFETY: plain signals to the group and the process this test started.
+        unsafe {
+            libc::kill(-(claude.id() as i32), libc::SIGKILL);
+            libc::kill(from_closed, libc::SIGKILL);
+        }
+        claude.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Nothing an unattended run starts is the user (backlog #451): a plain

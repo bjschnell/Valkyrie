@@ -31,6 +31,8 @@ is drawn there, not at "development".
 - The dev token is never written to `devices.json`, so it can't be listed or
   revoked, and it can't outlive the daemon's mode. The same-origin check still
   applies.
+- The token doesn't make its holder the user: on a dev daemon that an agent
+  started, the web server's requests count as that agent's (ADR-0023 §3).
 - The pairing screen takes `dev-token` as typed and stores it as the token; a
   daemon that isn't a dev one closes the socket as for a revoked token.
 
