@@ -45,9 +45,11 @@ describe("what an agent asks you to accept", () => {
     expect(card()!.querySelector(".ask-body strong")!.textContent).toBe("date");
     expect(card()!.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     page.home.answers.answer_ask = { t: "ask_answered", note: "claude is being told." } as never;
+    page.home.answers.answer_told = { t: "told", heard: false, note: "claude hears it when it next stops." };
     await page.click("Accept item");
     expect(sent()).toMatchObject([{ of: ITEM, mark: "m1", accept: true, comment: "" }]);
-    expect(page.toast()).toBe("Accepted. claude is being told.");
+    expect(page.home.got("answer_told")).toEqual([{ t: "answer_told", of: { is: "ask", of: ITEM } }]);
+    expect(screen.getByRole("alert").textContent).toBe("Saved. claude hears it when it next stops.");
     // Gone at once, and still once the push takes its row away.
     expect(card()).toBeNull();
     await push();

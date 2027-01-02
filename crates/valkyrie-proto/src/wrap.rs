@@ -449,6 +449,7 @@ mod tests {
             started_by: None,
             stand: None,
             shown: None,
+            merge_confirm: None,
         }
     }
 

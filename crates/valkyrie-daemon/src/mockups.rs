@@ -11,11 +11,20 @@ use crate::lock::Locked;
 use crate::session::{Session, Typed};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use valkyrie_context::{intent, mockups};
-use valkyrie_proto::{AskOf, Item, PromptSent};
+use valkyrie_proto::{AnswerOf, AskOf, Item, PromptSent, Reply};
 
 const EVERY: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 2 });
+
+/// How often `answer_told` looks.
+const LOOK: Duration = Duration::from_millis(100);
+/// How long an answer may wait to be typed: longer than an echo takes to show.
+const TYPES: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 2500 });
+/// How long its turn may take to begin, every Enter pressed again included.
+const TAKES_UP: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 16 });
+
+const NOBODY: &str = "No agent is on it now: the next one starts with your answer.";
 
 /// What an answer is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,6 +69,23 @@ struct Due {
 impl Due {
     fn key(&self) -> (About, u32) {
         (self.about, self.item.as_ref().map_or(0, |i| i.id))
+    }
+
+    /// Whether it's the answer `of` names. A change to an intent is asked about as an
+    /// ask, and told as `About::Intent`.
+    fn answers(&self, of: AnswerOf) -> bool {
+        let on = |id: u32| self.item.as_ref().is_some_and(|i| i.id == id);
+        match (of, self.about) {
+            (AnswerOf::Mockup { id }, About::Mockup) => on(id),
+            (AnswerOf::Ask { of }, About::Ask(ask)) => ask == of,
+            (
+                AnswerOf::Ask {
+                    of: AskOf::Intent { id },
+                },
+                About::Intent,
+            ) => on(id),
+            _ => false,
+        }
     }
 }
 
@@ -153,7 +179,7 @@ impl Registry {
         about.told(item)?;
         Some(match self.answer_session(about, item) {
             Some(session) => self.told_when(Some(&session)),
-            None => "No agent is on it now: the next one starts with your answer.".into(),
+            None => NOBODY.into(),
         })
     }
 
@@ -169,6 +195,58 @@ impl Registry {
             format!("{agent} hears it with the next message you send it.")
         } else {
             format!("{agent} hears it when it next stops.")
+        }
+    }
+
+    /// `ClientMsg::AnswerTold`: waits until the agent took the answer up, or it's plain
+    /// that it won't by itself. What's typed may never arrive, so only a turn that
+    /// began on it counts.
+    pub(crate) async fn answer_told(&self, of: AnswerOf) -> Reply {
+        let from = Instant::now();
+        loop {
+            self.tell_answers();
+            let due = self.unheard().into_iter().find(|d| d.answers(of));
+            let Some(due) = due else {
+                return Reply::Told {
+                    heard: true,
+                    note: None,
+                };
+            };
+            if let Some(why) = self.not_told(&due, from.elapsed()) {
+                return Reply::Told {
+                    heard: false,
+                    note: Some(why),
+                };
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+    }
+
+    /// Why `due`'s agent won't hear it now; `None` while it still may.
+    fn not_told(&self, due: &Due, waited: Duration) -> Option<String> {
+        let Some(session) = due.to.as_deref() else {
+            return Some(match due.item {
+                Some(_) => NOBODY.into(),
+                None => self.told_when(None),
+            });
+        };
+        let typed = {
+            let book = self.mockups.locked();
+            let typing = book.get(&due.key()).filter(|t| t.text == due.text);
+            typing.map(|t| t.typed.is_some())
+        };
+        let agent = session.agent_behind().unwrap_or_else(|| "The agent".into());
+        match typed {
+            Some(true) if waited < TAKES_UP => None,
+            Some(_) => Some(format!(
+                "{agent} didn't take it up: look in its message box."
+            )),
+            None if waited < TYPES => None,
+            None if session.box_written() => Some(format!(
+                "Something is written in {agent}'s message box: it hears this with the next message you send it."
+            )),
+            None if session.box_empty() => Some(format!("{agent} wasn't told yet.")),
+            None => Some(self.told_when(Some(session))),
         }
     }
 
@@ -255,7 +333,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::{Path, PathBuf};
-    use valkyrie_proto::{NewItem, NewStep, Reply, Size, SpawnSpec, StepKind, StepProof};
+    use valkyrie_proto::{NewItem, NewStep, Size, SpawnSpec, StepKind, StepProof};
 
     struct World(PathBuf, Arc<Registry>);
 
@@ -370,6 +448,72 @@ mod tests {
         let at = crate::session::now_ms() * 1000;
         let v = json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
         s.hook("claude", at, v);
+    }
+
+    /// What the user is told of whether the answer to `id`'s mockup arrived.
+    async fn told(w: &World, id: u32) -> (bool, String) {
+        match w.1.answer_told(AnswerOf::Mockup { id }).await {
+            Reply::Told { heard, note } => (heard, note.unwrap_or_default()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_counts_as_heard_once_its_turn_begins() {
+        let (w, id) = World::new("heard");
+        let (s, typed) = w.claude(id, "");
+        std::thread::sleep(Duration::from_millis(300));
+        w.answer(id, 1, true, "");
+        let begin = async {
+            let from = Instant::now();
+            while !read(&typed).ends_with('\r') {
+                assert!(from.elapsed().as_secs() < 10, "never typed");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(w.unheard(id), "typed is not heard");
+            submits(&s, "Valkyrie: the user approved the mockup");
+        };
+        let (got, ()) = tokio::join!(told(&w, id), begin);
+        assert_eq!(got, (true, String::new()));
+        assert!(!w.unheard(id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_that_never_arrives_says_so() {
+        // Typed, and no turn begins on it (gotcha #137).
+        let (w, id) = World::new("heard-lost");
+        let (_s, _) = w.claude(id, "");
+        std::thread::sleep(Duration::from_millis(300));
+        w.answer(id, 1, true, "");
+        let (heard, why) = told(&w, id).await;
+        assert!(!heard && why.contains("didn't take it up"), "{why}");
+        // Never typed: a message is half written there.
+        let (w, id) = World::new("heard-half");
+        let (_s, typed) = w.claude(id, "half a mess");
+        w.answer(id, 1, true, "");
+        let (heard, why) = told(&w, id).await;
+        assert!(!heard && why.contains("Something is written"), "{why}");
+        assert_eq!(read(&typed), "");
+        // Nobody to tell.
+        let (w, id) = World::new("heard-gone");
+        w.answer(id, 1, true, "");
+        assert_eq!(told(&w, id).await, (false, NOBODY.into()));
+    }
+
+    #[tokio::test]
+    async fn a_session_says_when_its_prompt_is_a_merge_confirm() {
+        let (w, id) = World::new("confirm");
+        let (s, _) = w.claude(id, "");
+        let at = crate::session::now_ms() * 1000;
+        let ask = |event: &str, guard: serde_json::Value| {
+            json!({"hook_event_name": event, "tool_name": "Bash", "tool_use_id": "a",
+                "tool_input": {"command": "gh pr merge 18"}, "valk_merge_guard": guard})
+        };
+        assert_eq!(s.info().merge_confirm, Some(false));
+        let guard = json!({"kind": "merge", "decision": "ask"});
+        s.hook("claude", at, ask("PreToolUse", guard));
+        s.hook("claude", at + 1, ask("PermissionRequest", json!(null)));
+        assert_eq!(s.info().merge_confirm, Some(true));
     }
 
     #[tokio::test]

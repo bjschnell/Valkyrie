@@ -29,3 +29,10 @@ export function askAccepts({ ask, item, pieces }: AskShown): string {
   const what = isChange(item?.intent_draft ?? null) && ask.of.is === "intent" ? "change" : ask.of.is;
   return `Accept ${what}${n ? ` and ${n} piece${n === 1 ? "" : "s"}` : ""}`;
 }
+
+/** What you answered, for the next agent's page: `Accepted the plan “Steps”`. */
+export function askSaid({ ask, item, doc }: AskShown, accept: boolean): string {
+  const it = item ? `#${item.number}` : "";
+  const what = { item: it, intent: `the intent of ${it}`, plan: `the plan “${doc?.title ?? ""}”` }[ask.of.is];
+  return accept ? `Accepted ${what}` : `Said not yet to ${what}`;
+}

@@ -58,8 +58,11 @@ export function step(run: Run | null, here: number | null, waiting: number[]): S
 export interface UpNext {
   to: number | "end" | null;
   go: () => void;
+  /** Goes there after a button's answer (#762), which shows there as `said`; with nobody
+   * to go to you stay, and it says so here. `not` are sessions just answered elsewhere. */
+  on: (said: string, not?: number[]) => void;
 }
-export const UpNextContext = createContext<UpNext>({ to: null, go: () => {} });
+export const UpNextContext = createContext<UpNext>({ to: null, go: () => {}, on: () => {} });
 
 /** The agents at work, in tab order. */
 export const atWork = <S extends Listed & Pick<SessionInfo, "kind">>(sessions: S[]): S[] =>

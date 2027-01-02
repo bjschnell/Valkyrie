@@ -1,15 +1,21 @@
-import { useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { bootOn, closeOut, itemsOn, movesOn, pickHost, sessionsOn, useApp } from "../store";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { answerThrough, bootOn, closeOut, itemsOn, movesOn, pickHost, sessionsOn, toast, useApp } from "../store";
+import { atPrompt, mergeIn, mockupHere } from "../lib/answers";
+import { answeringLabel } from "../lib/answering";
+import { asksIn } from "../lib/asks";
 import { atIt, catchUp, waits, type CatchUp as Said } from "../lib/catchUp";
+import { isNegative, type Choice } from "../lib/choices";
 import { HOME, sessionKey } from "../lib/fleet";
 import { UpNextContext } from "../lib/needing";
-import { HASH, featureHash, itemHash } from "../lib/routes";
+import { HASH, featureHash, itemHash, runHash } from "../lib/routes";
 import { leadTo, leaveClosed, useOrigin } from "../lib/origin";
 import { sessionWork, workLeft, workTally } from "../lib/backlog";
 import { flagsIn, inFlow, STAGES, workState } from "../lib/flow";
 import { onItem } from "../lib/tiles";
 import { closeOut as offered } from "../lib/wrap";
-import type { CloseAct, Item, QueueItem, SessionInfo } from "../proto";
+import type { CloseAct, Item, Move, QueueItem, SessionInfo } from "../proto";
+import { useSettling } from "./goOn";
+import { useMockup } from "./Mockup";
 
 const NO_QUEUE: QueueItem[] = [];
 const OPEN_KEY = "valk.sessionWork.open";
@@ -32,12 +38,20 @@ function keepOpen(open: boolean) {
 
 const done = (i: Item) => i.status === "shipped" || i.status === "dropped";
 
+/** The prompt on its screen, where the catch-up answers it (#762): the options that do in
+ * one press, out of all of them. `question`: in full, where the page doesn't show it. */
+export interface Prompt {
+  options: Choice[];
+  all: Choice[];
+  question: string | null;
+}
+
 /** What's left of a session's work, under its title (#346): one line saying the
  * item it's on and how much is left, which opens to the required and related
  * items, each with its state. While the session waits on you, its catch-up takes
  * that line's place (#761). Nothing when the session has no work to show.
  * Another host's session shows its own host's backlog (#507). */
-export function SessionWork({ session, host = HOME }: { session: number; host?: string }) {
+export function SessionWork({ session, host = HOME, prompt }: { session: number; host?: string; prompt?: Prompt }) {
   const items = useApp((s) => itemsOn(s, host));
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
@@ -48,6 +62,8 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   const moves = useApp((s) => movesOn(s, host));
   const phase = useCatchUp(info, host);
   const known = phase && info ? catchUp(info, work.item, items, moves, flags.get(session)) : null;
+  if (known && phase === "asks" && prompt?.question) known.asks = prompt.question;
+  const telling = useTelling(info, host);
   // Only an item under way has a place in Flow. Its pull request's checks don't change that.
   const flowing = useMemo(
     () => !!work.item && inFlow(work.item, { items, sessions, boot, flags, prs: [], now: Date.now() }),
@@ -58,7 +74,7 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   const hasWork = !!work.item || work.rows.length > 0;
   // With nothing known of it, there's nothing to remind you of.
   const said = known && (hasWork || phase === "answered" || Object.values(known).some(Boolean)) ? known : null;
-  if (!hasWork && !said) return null;
+  if (!hasWork && !said && !telling) return null;
 
   const toggle = () => {
     keepOpen(!open);
@@ -122,7 +138,16 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
           </button>
         )}
       </div>}
-      {said && phase && <CatchUp said={said} answered={phase === "answered"} paused={info?.stand === "paused"} />}
+      {said && phase && info && (
+        <CatchUp said={said} answered={phase === "answered"} paused={info.stand === "paused"} full={!!prompt?.question}>
+          {phase === "asks" ? { info, host, item: work.item, moves, prompt, lead } : null}
+        </CatchUp>
+      )}
+      {telling && (
+        <p className={`catch-told ${telling.why ? "state-blocked" : ""}`} role={telling.why ? "alert" : "status"}>
+          {telling.why ?? "Telling its agent…"}
+        </p>
+      )}
       {info && <CloseOutBar key={info.id} session={info} host={host} />}
       {open && (
         <ul className="work-rows" ref={list} onKeyDown={keys}>
@@ -182,15 +207,31 @@ function useCatchUp(info: SessionInfo | undefined, host: string): "asks" | "answ
   return waiting ? "asks" : answered && working ? "answered" : null;
 }
 
-/** What the session was about, under its item (#761), and the way to the next one. */
-function CatchUp({ said, answered, paused }: { said: Said; answered: boolean; paused: boolean }) {
-  const { to, go } = useContext(UpNextContext);
-  const named = useApp((s) => {
-    if (typeof to !== "number") return null;
-    const item = sessionWork(s.items, s.boot, to).item;
-    const name = s.sessions.find((x) => x.id === to)?.name ?? `Session ${to}`;
-    return item ? `#${item.number} ${item.title}` : name;
-  });
+/** What its agent is being told of your answer, or why it wasn't (#762). That goes once
+ * the session moves on. */
+function useTelling(info: SessionInfo | undefined, host: string) {
+  const telling = useApp((s) => s.telling);
+  const mine = info && telling?.key === sessionKey(info.id, host) ? telling : null;
+  const seq = info?.status.seq ?? null;
+  // Its status as it was told that it failed.
+  const at = useRef<{ of: typeof mine; seq: number | null }>({ of: null, seq: null });
+  if (at.current.of !== mine) at.current = { of: mine, seq };
+  return mine?.why && at.current.seq !== seq ? null : mine;
+}
+
+/** What a catch-up's buttons answer. */
+interface Asking {
+  info: SessionInfo;
+  host: string;
+  item: Item | null;
+  moves: Move[];
+  prompt?: Prompt;
+  lead: (hash: string) => void;
+}
+
+/** What the session was about, under its item (#761), its answers (#762), and the way to
+ * the next one. `full`: the question is all of it, and scrolls. */
+function CatchUp({ said, answered, paused, full, children: asking }: { said: Said; answered: boolean; paused: boolean; full: boolean; children: Asking | null }) {
   const asked = said.asks ?? said.stopped;
   return (
     <>
@@ -202,28 +243,125 @@ function CatchUp({ said, answered, paused }: { said: Said; answered: boolean; pa
           </Row>
         ) : (
           asked && (
-            <Row label={said.asks ? "Asks you" : "Stopped"} tone={said.asks ? "state-needs_input" : "state-blocked"}>
+            <Row label={said.asks ? "Asks you" : "Stopped"} tone={`${said.asks ? "state-needs_input" : "state-blocked"} ${full ? "catch-full" : ""}`}>
               {asked}
             </Row>
           )
         )}
         {said.frees && <Row label="Frees up">{said.frees}</Row>}
       </dl>
-      {to !== null && !(answered && to === "end") && (
-        <div className="catch-next">
-          {answered ? (
-            <button className="primary" onClick={go}>
-              Next: {named?.match(/^#\d+/)?.[0] ?? named}
-            </button>
-          ) : (
-            <button className="ghost" onClick={go}>
-              Skip
-            </button>
-          )}
-          <span className="catch-then">{named === null ? "Last one" : `Then ${named}`}</span>
-        </div>
-      )}
+      {asking ? <Answers {...asking} /> : <Next answered={answered} />}
     </>
+  );
+}
+
+/** The one thing of the session's that a button answers here: the prompt it's at, else
+ * what's asked on its card (#745), which has its own, else a mockup, else a merge. */
+function Answers({ info, host, item, moves, prompt, lead }: Asking) {
+  if (prompt?.options.length) return <PromptAnswers info={info} host={host} item={item} prompt={prompt} />;
+  if (atPrompt(info) || asksIn(moves, info.id, host).length) return <Next />;
+  const mockup = mockupHere(item);
+  if (mockup) return <MockupAnswer key={mockup.id} item={mockup} host={host} session={info.id} />;
+  // The review run reads this machine's pull requests.
+  const pr = host === HOME ? mergeIn(moves, info.id) : null;
+  return (
+    <Next>
+      {pr && (
+        <button className="primary" onClick={() => lead(runHash(pr))}>
+          Open review run
+        </button>
+      )}
+    </Next>
+  );
+}
+
+function PromptAnswers({ info, host, item, prompt }: { info: SessionInfo; host: string; item: Item | null; prompt: Prompt }) {
+  const { on } = useContext(UpNextContext);
+  const settling = useSettling();
+  const [busy, setBusy] = useState(false);
+  const key = sessionKey(info.id, host);
+  const sent = useApp((s) => answeringLabel(s.answering[key], prompt.all, info.status.seq));
+  const press = async (c: Choice) => {
+    const from = location.hash;
+    setBusy(true);
+    useApp.setState({ telling: { key } });
+    const came = await answerThrough(info.id, prompt.all, c, host);
+    setBusy(false);
+    const here = location.hash === from;
+    const lost = "Your answer didn't go through: the same question is still there.";
+    if (useApp.getState().telling?.key === key) useApp.setState({ telling: came === "lost" ? { key, why: lost } : null });
+    const who = item ? `#${item.number}` : info.name;
+    if (came === "lost") {
+      if (!here) toast(`${who}: ${lost}`);
+    } else if (came === "more") useApp.setState({ landed: Date.now() });
+    else if (here) on(`Told ${who}: ${c.label}`);
+  };
+  return (
+    <Next busy={busy}>
+      {prompt.options.map((c, i) => (
+        <button
+          key={`${i}${c.label}`}
+          className={`${i === 0 && !isNegative(c.label) ? "primary" : "catch-choice"} ${sent === c.label ? "sent" : ""}`}
+          disabled={busy || settling || sent !== null}
+          onClick={() => void press(c)}
+        >
+          {c.label}
+        </button>
+      ))}
+    </Next>
+  );
+}
+
+/** Opened first (#734): only then can it be approved. */
+function MockupAnswer({ item, host, session }: { item: Item; host: string; session: number }) {
+  const [open, setOpen] = useState(false);
+  const settling = useSettling();
+  const mockup = useMockup(item, host, session);
+  return (
+    <>
+      {open && mockup.section && <div className="catch-mockup">{mockup.section}</div>}
+      <Next>
+        {open ? (
+          <>
+            {mockup.primary}
+            {mockup.second}
+          </>
+        ) : (
+          mockup.section && (
+            <button className="primary" disabled={settling} onClick={() => setOpen(true)}>
+              View mockups
+            </button>
+          )
+        )}
+      </Next>
+    </>
+  );
+}
+
+/** The answers, then the way past this one, and who comes after it. */
+function Next({ answered = false, busy = false, children }: { answered?: boolean; busy?: boolean; children?: ReactNode }) {
+  const { to, go } = useContext(UpNextContext);
+  const settling = useSettling();
+  const named = useApp((s) => {
+    if (typeof to !== "number") return null;
+    const item = sessionWork(s.items, s.boot, to).item;
+    const name = s.sessions.find((x) => x.id === to)?.name ?? `Session ${to}`;
+    return item ? `#${item.number} ${item.title}` : name;
+  });
+  const onward = to !== null && !(answered && to === "end");
+  if (!onward && !children) return null;
+  return (
+    <div className="catch-next">
+      {children}
+      {onward && (
+        <>
+          <button className={answered ? "primary" : "ghost"} disabled={busy || settling} onClick={go}>
+            {answered ? `Next: ${named?.match(/^#\d+/)?.[0] ?? named}` : "Skip"}
+          </button>
+          <span className="catch-then">{named === null ? "Last one" : `Then ${named}`}</span>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -231,7 +369,7 @@ function Row({ label, tone, children }: { label: string; tone?: string; children
   return (
     <div className="catch-row">
       <dt>{label}</dt>
-      <dd className={tone ? `catch-asks ${tone}` : undefined}>{children}</dd>
+      <dd className={tone ? `catch-asks ${tone}`.trim() : undefined}>{children}</dd>
     </div>
   );
 }

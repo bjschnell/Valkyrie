@@ -18,6 +18,20 @@ pub enum AskOf {
     Plan { id: u32 },
 }
 
+/// Which of the user's answers `AnswerTold` asks about (backlog #762).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum AnswerOf {
+    /// The one to the mockup on the item with this `id`.
+    Mockup {
+        id: u32,
+    },
+    Ask {
+        of: AskOf,
+    },
+}
+
 /// An ask waiting on the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

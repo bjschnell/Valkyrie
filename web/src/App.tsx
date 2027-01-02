@@ -32,7 +32,7 @@ import { isRecord, RecordCard, useAttention, type RecordItem } from "./component
 import { needsCount, unblocking } from "./lib/attention";
 import { atWork, needing, nobody, step, UpNextContext, type Run } from "./lib/needing";
 import { follow, typingIn } from "./lib/follow";
-import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
+import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseRunHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { parseReportHash } from "./lib/reports";
@@ -69,7 +69,7 @@ export type Route =
   | Thing
   | { page: "session"; id: number; host: string }
   | { page: "review"; id: number; host: string }
-  | { page: "run" }
+  | { page: "run"; pr?: string }
   | { page: "watch" }
   | { page: "reports" }
   | { page: "report"; id: number; host: string }
@@ -99,7 +99,8 @@ function route(): Route {
   const chat = parseChatHash(hash);
   if (chat) return "id" in chat ? { page: "chat-session", ...chat } : { page: "chat-past", ...chat };
   if (hash === HASH.start) return { page: "start" };
-  if (hash === HASH.run) return { page: "run" };
+  const run = parseRunHash(hash);
+  if (run) return { page: "run", ...run };
   if (hash === HASH.everyone) return { page: "everyone" };
   if (hash === HASH.settings) return { page: "settings" };
   if (hash === HASH.connections) return { page: "connections" };
@@ -384,19 +385,20 @@ export function App() {
   const attnNow = useRef(attn);
   attnNow.current = attn;
   /** Where Alt+N goes from here, with everyone shown so far. */
-  const nextNeeding = () => {
+  const nextNeeding = (not: number[] = []) => {
     const here = seen.current.open;
     // The one you're on counts as shown from here on, blocked and read or not.
     const known = here === null ? kept.current : [...new Set([...kept.current, here])];
-    return { here, known, next: step(needingRun.current, here, needing(attnNow.current, useApp.getState().sessions, known)) };
+    return { here, known, next: step(needingRun.current, here, needing(attnNow.current, useApp.getState().sessions, known).filter((id) => !not.includes(id))) };
   };
-  const goNeeding = () => {
-    const { here, known, next } = nextNeeding();
+  const goNeeding = (said?: string, not?: number[]) => {
+    const { here, known, next } = nextNeeding(not);
     needingRun.current = next.to === "session" ? next.run : null;
-    if (next.to === "nowhere") return toast(nobody(next.here, atWork(useApp.getState().sessions).length));
+    if (next.to === "nowhere") return toast(said ?? nobody(next.here, atWork(useApp.getState().sessions).length));
     kept.current = next.to === "session" ? [...new Set([...known, next.run.at])] : known;
     if (next.to === "end") setRan({ shown: next.shown, kept: kept.current });
     const hash = next.to === "end" ? HASH.everyone : `#/s/${next.run.at}`;
+    if (said) useApp.setState({ said: { text: said, at: Date.now() }, landed: Date.now() });
     // Stepping is one place in the browser's history, as below.
     if (here !== null || atRef.current.page === "everyone") location.replace(hash);
     else location.hash = hash;
@@ -407,7 +409,7 @@ export function App() {
   useApp((s) => s.sessions);
   const { next } = nextNeeding();
   const upTo: number | "end" | null = next.to === "session" ? next.run.at : next.to === "end" ? "end" : null;
-  const upNext = useMemo(() => ({ to: upTo, go: () => goNow.current() }), [upTo]);
+  const upNext = useMemo(() => ({ to: upTo, go: () => goNow.current(), on: (said: string, not?: number[]) => goNow.current(said, not) }), [upTo]);
   useEffect(() => showNeeds(paired ? needs : 0), [paired, needs]);
   const name = useApp((s) => pageName(at, s, location.hash));
   useEffect(() => showPage(paired ? name : null), [paired, name]);
@@ -586,7 +588,7 @@ export function App() {
           <div className="split-pane">
             {at.page === "session" && <SessionView id={at.id} host={at.host} />}
             {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
-            {at.page === "run" && <ReviewRun />}
+            {at.page === "run" && <ReviewRun key={at.pr} first={at.pr} />}
             {at.page === "everyone" && <Everyone {...ran} alone={false} />}
             {at.page === "inbox" && !home && !waiting && topRecord && (
               <div className="split-record">
@@ -605,7 +607,9 @@ export function App() {
   if (wide && (at.page === "backlog" || at.page === "item")) {
     return (
       <OriginContext value={origin}>
+        <UpNextContext value={upNext}>
         <Backlog panel={at.page === "item" ? { id: at.id, host: at.host, edit: at.edit ?? false } : null} />
+        </UpNextContext>
         {chrome}
       </OriginContext>
     );
@@ -639,14 +643,18 @@ export function App() {
       )}
       {at.page === "report" && <ReportView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
-      {at.page === "item" && <ItemPage key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} edit={at.edit ?? false} />}
+      {at.page === "item" && (
+        <UpNextContext value={upNext}>
+          <ItemPage key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} edit={at.edit ?? false} />
+        </UpNextContext>
+      )}
       {at.page === "session" && (
         <UpNextContext value={upNext}>
           <SessionView id={at.id} host={at.host} />
         </UpNextContext>
       )}
       {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
-      {at.page === "run" && <ReviewRun />}
+      {at.page === "run" && <ReviewRun key={at.pr} first={at.pr} />}
       {at.page === "everyone" && <Everyone {...ran} alone />}
       {at.page === "watch" && <Watch />}
       {chrome}

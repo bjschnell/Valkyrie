@@ -101,6 +101,21 @@ A session that waits on you says what it was about at its top: its item, what it
 what it asks you, and what your answer frees up. **Skip** goes on to the next one without
 answering. Reply, and it says Answered, with a button for the next one.
 
+A clear ask has its answers as buttons there, and pressing one opens the next agent that
+needs you, with what you answered shown at its top for a moment:
+
+- **A prompt with options** (a permission, a plan, a question with choices): each option.
+  The ones you write in stay by the message box.
+- **A mockup**: **View mockups** opens it. Once its pictures have loaded, **Approve and go
+  on** is there. Approving it on its item's card goes on too.
+- **A plan, item or intent** it asks you to accept: the button on its card, by the message box.
+- **A merge**: **Open review run** starts the review run at that pull request. Nothing
+  merges from the session.
+
+A question in the agent's own words has only the message box, and a reply you type never
+moves you on. Neither does an answer that didn't arrive: you stay, and it says why, such as a
+message half written in the agent's input box.
+
 The line under a session's title leads to its place: **See in Flow** shows its item among
 what's under way, and "part of", in the list the line opens, its feature in Features. Back
 there names the session, and `q` or a tap on it returns to it.

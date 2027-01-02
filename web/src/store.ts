@@ -7,6 +7,7 @@ import type { Mismatch } from "./lib/protocol";
 import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
+  AnswerOf,
   AskOf,
   AskShown,
   ChatSettings,
@@ -256,6 +257,13 @@ export interface State {
   /** The session you last sent something (`sessionKey`), a button's answer or what you
    * typed, and when: what its catch-up calls answered (#761). */
   replied: { key: string; at: number } | null;
+  /** The session (`sessionKey`) being told what a button answered (#762), or `why` it
+   * wasn't. */
+  telling: { key: string; why?: string } | null;
+  /** What you answered with a button on the page before this one, and when. */
+  said: { text: string; at: number } | null;
+  /** When an answer last put something new under your finger. */
+  landed: number;
   /** `action`: a button on it, such as Undo; the toast stays longer. A backlog
    * proposal's (#194) has `actions` (Accept, Decline), `open` for a tap on its
    * text, and its own `ms`. */
@@ -325,6 +333,9 @@ export const useApp = create<State>(() => ({
   answering: {},
   pressed: null,
   replied: null,
+  telling: null,
+  said: null,
+  landed: 0,
   toast: null,
   focusItem: null,
   askPicked: null,
@@ -953,7 +964,7 @@ function onFarPush(name: string, msg: ServerMsg): void {
 }
 
 /** A far host's session list; it has no push of its own, as home's hasn't. */
-async function refreshHost(name: string): Promise<void> {
+export async function refreshHost(name: string): Promise<void> {
   try {
     const reply = await farConns.get(name)?.request({ t: "list" });
     if (reply?.t === "sessions" && !moving.has(name)) patchHost(name, { sessions: reply.sessions, layouts: reply.layouts ?? [] });
@@ -1397,13 +1408,15 @@ export async function answer(
   await sendAnswer(session, choices, choice, host);
 }
 
-/** Sends an answer `startAnswer` marked, then confirms or takes it back. */
+/** Sends an answer `startAnswer` marked, then confirms or takes it back. `follows`: the
+ * pane may move on by itself once it's sent (#760). */
 async function sendAnswer(
   session: SessionId,
   choices: Choice[],
   choice: Choice,
   host: string,
   quiet = false,
+  follows = true,
 ): Promise<boolean> {
   const key = sessionKey(session, host);
   const mine = get().answering[key];
@@ -1440,7 +1453,7 @@ async function sendAnswer(
   // until the program redraws them, or a few seconds pass.
   const prompts = { ...get().prompts };
   delete prompts[key];
-  set({ pressed: key });
+  if (follows) set({ pressed: key });
   if (mine && get().answering[key] === mine) {
     const done = { ...mine, done: true };
     set({ prompts, answering: { ...get().answering, [key]: done } });
@@ -1450,6 +1463,32 @@ async function sendAnswer(
   }
   if (!quiet) toast(`${choice.label.slice(0, 40)} ✓`);
   return true;
+}
+
+/** How long a prompt may take to go once its answer's keys arrived, and how often to look. */
+const TAKEN_MS = 8_000;
+const TAKEN_LOOK_MS = 300;
+
+/** `answer`, and what came of it (#762): `gone` once the session waits on no prompt,
+ * `more` at its next question, `lost` when the same one is still there. */
+export async function answerThrough(session: SessionId, choices: Choice[], choice: Choice, host: string = HOME): Promise<"gone" | "more" | "lost"> {
+  const was = statusSeq(session, host);
+  // Two questions of one prompt can have the same options.
+  const asked = () => (isOpen(session, host) ? JSON.stringify([choicesKey(openChoices(get().screen)), openQuestion(get().screen)]) : "");
+  const first = asked();
+  if (!startAnswer(session, choices, choice, host)) return "lost";
+  // Who pressed it moves on, once it's known to have arrived.
+  if (!(await sendAnswer(session, choices, choice, host, true, false))) return "lost";
+  const end = Date.now() + TAKEN_MS;
+  for (;;) {
+    await (host === HOME ? refresh() : refreshHost(host));
+    const info = findSession(get(), session, host);
+    if (!info || info.exited !== null || info.status.state !== "needs_input") return "gone";
+    const another = isOpen(session, host) && openChoices(get().screen).length > 0 && asked() !== first;
+    if (info.status.seq !== was || another) return "more";
+    if (Date.now() >= end) return "lost";
+    await new Promise((r) => setTimeout(r, TAKEN_LOOK_MS));
+  }
 }
 
 /** Takes a finished session off the queue at once; the daemon hears right away. */
@@ -2545,6 +2584,21 @@ export async function answerAsk(of: AskOf, mark: string, accept: boolean, commen
   const reply = await need(host).request({ t: "answer_ask", of, mark, accept, comment });
   if (reply.t !== "ask_answered") throw new Error("unexpected reply");
   return { note: reply.note ?? "", changed: reply.changed ?? null };
+}
+
+/** Longer than the daemon takes to find out. */
+const TOLD_MS = 25_000;
+
+/** Whether the agent has the answer you just gave (#762): null once its turn began on
+ * it, else why it hasn't. */
+export async function answerTold(of: AnswerOf, host: string = HOME): Promise<string | null> {
+  try {
+    const reply = await need(host).request({ t: "answer_told", of }, TOLD_MS);
+    if (reply.t !== "told") throw new Error("unexpected reply");
+    return reply.heard ? null : (reply.note ?? "Its agent wasn't told yet.");
+  } catch (e) {
+    return `Can't tell whether its agent heard it: ${(e as Error).message}`;
+  }
 }
 
 /** An image one of an item's steps kept, by its stored name, for an `<img>`. */
