@@ -35,13 +35,13 @@ hooked: boolean,
  */
 resets_at?: number | null, };
 
-export type Approval = "draft" | "waiting" | "changes_requested" | "approved" | "not_needed";
-
 /**
  * Which of the user's answers `AnswerTold` asks about (backlog #762).
  */
 export type AnswerOf = { "is": "mockup", id: number, }
   | { "is": "ask", of: AskOf, };
+
+export type Approval = "draft" | "waiting" | "changes_requested" | "approved" | "not_needed";
 
 /**
  * An ask waiting on the user.
