@@ -2208,7 +2208,13 @@ export type PrApproval = { state: Approval,
  * Who it waits for: logins and teams. Empty when nobody was asked, and in any
  * state but `Waiting`.
  */
-from?: Array<string>, };
+from?: Array<string>, 
+/**
+ * `Waiting` or `ChangesRequested` where the repository requires the review:
+ * GitHub refuses the merge until it's given (backlog #816; optional, so no
+ * protocol bump).
+ */
+required?: boolean, };
 
 /**
  * The checks on a pull request's newest commit, commit statuses included.

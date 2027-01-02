@@ -193,6 +193,25 @@ describe("flow", () => {
     expect([lead([watched(5, "green")]), lead(running), lead([])]).toEqual(["needs", "waiting", "waiting"]);
   });
 
+  it("doesn't ask for a merge GitHub refuses: a draft, or a required review not given", () => {
+    const wrap = { you: ["merge PR #5"], at_ms: 60_000 } as SessionInfo["wrap"];
+    const yours = "You: merge PR #5";
+    const cases: [object, string][] = [
+      [{ state: "draft" }, "Waiting: PR #5 to leave draft"],
+      [{ state: "waiting", required: true }, "Waiting: review of PR #5"],
+      [{ state: "waiting", from: ["ann", "acme/web"], required: true }, "Waiting: review of PR #5 from ann, acme/web"],
+      [{ state: "changes_requested", required: true }, "Waiting: changes requested on PR #5"],
+      [{ state: "waiting", from: ["ann"] }, yours],
+      [{ state: "changes_requested" }, yours],
+      [{ state: "approved" }, yours],
+      [{ state: "not_needed" }, yours],
+    ];
+    for (const [approval, want] of cases) {
+      const prs = [{ ...watched(5, "green"), approval } as WatchedPr];
+      for (const over of [{}, { wrap }]) expect(one(seen([on(1, 8, { pr: pr(5) })], [session(8, "idle", over)], { prs }))[2]).toBe(want);
+    }
+  });
+
   it("puts a question before the pull request, and says why it stalled", () => {
     const asked = { stage: "in_pr" as const, side: "asked_you" as const, you: ["answer: pnpm or npm?"], line: "" };
     expect(one(seen([on(1, 8, { pr: pr(5) })], [session(8, "review_ready", { work: asked })], { prs: [watched(5, "red")] }))[2]).toBe(

@@ -199,11 +199,24 @@ function unchecked(project: Item["project"], { items, prs }: Seen): string[] {
   return [...running, ...recorded.filter((url) => !prs.some((p) => p.url === url))];
 }
 
+/** What the merge of `p` waits for beside its checks: the review of a feature's piece,
+ * then what GitHub itself refuses it for, a draft or a required review not given (#816).
+ * Null when you can be asked for it. */
+function heldBy({ url, review, approval }: WatchedPr): string | null {
+  if (review?.holds) return review.note;
+  const name = prName(url);
+  if (approval?.state === "draft") return `${name} to leave draft`;
+  if (!approval?.required) return null;
+  if (approval.state === "changes_requested") return `changes requested on ${name}`;
+  if (approval.state !== "waiting") return null;
+  return approval.from?.length ? `review of ${name} from ${approval.from.join(", ")}` : `review of ${name}`;
+}
+
 /** Whether `text` asks you for a merge that waits on a review or on checks: every pull
  * request it names is held, or it names none and the item's own is. */
 function mergeWaits(text: string, item: Item, seen: Seen): boolean {
   if (!/^\s*merge/i.test(text)) return false;
-  const reviewed = seen.prs.filter((p) => p.project === item.project && p.review?.holds).map((p) => p.url);
+  const reviewed = seen.prs.filter((p) => p.project === item.project && heldBy(p)).map((p) => p.url);
   const held = [...reviewed, ...unchecked(item.project, seen)].map(prNumber);
   const named = [...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
   const own = prNumber(item.pr ?? "");
@@ -291,9 +304,11 @@ export function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch
         return ["blocked", p.detail];
       case "pending":
         return ["waiting", `checks on ${name}`];
-      case "green":
-        if (review?.holds) return ["waiting", review.note];
+      case "green": {
+        const held = heldBy(p);
+        if (held) return ["waiting", held];
         return ["needs", review ? `merge ${name} (${review.note})` : `merge ${name}`];
+      }
       default:
         return ["waiting", `${name} open`];
     }

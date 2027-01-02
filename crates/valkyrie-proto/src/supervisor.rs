@@ -115,6 +115,11 @@ pub struct PrApproval {
     /// state but `Waiting`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<String>,
+    /// `Waiting` or `ChangesRequested` where the repository requires the review:
+    /// GitHub refuses the merge until it's given (backlog #816; optional, so no
+    /// protocol bump).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +135,22 @@ pub enum Approval {
 }
 
 impl PrApproval {
+    /// What `pr` ("PR #12") waits for before GitHub will merge it; `None` when its
+    /// review is no reason to wait.
+    pub fn holds(&self, pr: &str) -> Option<String> {
+        match self.state {
+            Approval::Draft => Some(format!("{pr} to leave draft")),
+            Approval::Waiting if self.required => Some(match self.from.is_empty() {
+                true => format!("review of {pr}"),
+                false => format!("review of {pr} from {}", self.from.join(", ")),
+            }),
+            Approval::ChangesRequested if self.required => {
+                Some(format!("changes requested on {pr}"))
+            }
+            _ => None,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self.state {
             Approval::Draft => "draft".into(),

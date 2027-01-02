@@ -55,7 +55,8 @@ pub struct Facts {
     /// When the user last typed a prompt (ms): a plan written before it was
     /// already answered in the chat.
     pub prompt_ms: u64,
-    /// The reviews of its repository's pull requests (backlog #571), by number.
+    /// The reviews of its repository's pull requests (backlog #571), by number, and
+    /// what GitHub refuses to merge (backlog #816) as ones that hold.
     pub reviews: Vec<(u32, PieceReview)>,
     /// Its repository's pull requests whose checks haven't been read as done
     /// (`flow::unchecked`, backlog #592), by number.

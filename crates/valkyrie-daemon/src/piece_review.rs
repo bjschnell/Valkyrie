@@ -32,7 +32,7 @@ use valkyrie_context::digest::pr_label;
 use valkyrie_context::lifecycle::PrSeen;
 use valkyrie_context::project;
 use valkyrie_proto::NoWindow;
-use valkyrie_proto::flow::pr_number;
+use valkyrie_proto::flow::{self, pr_number};
 use valkyrie_proto::{
     AgentState, ContextProfile, Item, ItemStatus, PieceReview, Reply, SessionId, SpawnSpec,
 };
@@ -380,11 +380,18 @@ impl Registry {
         self.piece_reviews.locked().shown.get(url).cloned()
     }
 
-    /// The pull requests nobody is asked to merge yet.
+    /// The pull requests nobody is asked to merge yet: their piece's review isn't
+    /// over, or GitHub refuses the merge (`flow::held`).
     pub(crate) fn held_merges(&self) -> Vec<String> {
-        let book = self.piece_reviews.locked();
-        let held = book.shown.iter().filter(|(_, r)| r.holds);
-        held.map(|(url, _)| url.clone()).collect()
+        let mut held: Vec<String> = {
+            let book = self.piece_reviews.locked();
+            let held = book.shown.iter().filter(|(_, r)| r.holds);
+            held.map(|(url, _)| url.clone()).collect()
+        };
+        let prs = self.watching.locked().all();
+        let refused = prs.into_iter().filter(|p| flow::held(p).is_some());
+        held.extend(refused.map(|p| p.url));
+        held
     }
 
     /// `prs` less those.

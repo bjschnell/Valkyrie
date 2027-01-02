@@ -13,7 +13,7 @@ use std::sync::Arc;
 use valkyrie_context::docs::Writer;
 use valkyrie_context::lifecycle::{Plan, PrSeen};
 use valkyrie_context::project;
-use valkyrie_proto::{DocKind, Item, flow, session_work};
+use valkyrie_proto::{DocKind, Item, PieceReview, flow, session_work};
 
 /// A PR poll read as the classifier takes it; `None` when `gh` couldn't say.
 pub(crate) fn seen(pr: &Pr) -> Option<PrSeen> {
@@ -97,7 +97,9 @@ impl Registry {
             boot: self.boot,
         };
         let cwd = session.info().cwd;
-        session.saw_reviews(self.reviews_around(&cwd));
+        let mut reviews = self.reviews_around(&cwd);
+        reviews.extend(self.refused_around(&cwd));
+        session.saw_reviews(reviews);
         session.saw_unchecked(self.unchecked_around(&cwd, items));
         if session.reclassify(chain.work.item, &plans, &chain) {
             self.host.changed.notify_one();
@@ -115,6 +117,36 @@ impl Registry {
         let root = project::root(cwd);
         all.filter(|(p, _)| p.is_some_and(|p| p == root || project::root(p) == root))
             .filter_map(|(_, url)| flow::pr_number(url))
+            .collect()
+    }
+
+    /// The pull requests of the repository `cwd` is in that GitHub won't merge yet, a
+    /// draft or a required review not given (backlog #816), by number.
+    fn refused_around(&self, cwd: &Path) -> Vec<(u32, PieceReview)> {
+        let mut prs = self.watching.locked().all();
+        prs.retain(|p| p.approval.is_some());
+        let refused: Vec<_> = prs
+            .iter()
+            .filter_map(|p| {
+                let n = flow::pr_number(&p.url)?;
+                let note = p.approval.as_ref()?.holds(&format!("PR #{n}"))?;
+                Some((&p.project, n, note))
+            })
+            .collect();
+        if refused.is_empty() {
+            return Vec::new();
+        }
+        let root = project::root(cwd);
+        let here = |p: &Path| p == root || project::root(p) == root;
+        let holds = |note| PieceReview {
+            holds: true,
+            note,
+            since_ms: 0,
+        };
+        refused
+            .into_iter()
+            .filter(|(p, ..)| here(p))
+            .map(|(_, n, note)| (n, holds(note)))
             .collect()
     }
 

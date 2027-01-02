@@ -305,7 +305,14 @@ fn approval(node: &Value) -> PrApproval {
         Approval::Waiting => asked,
         _ => Vec::new(),
     };
-    PrApproval { state, from }
+    PrApproval {
+        state,
+        from,
+        required: matches!(
+            node["reviewDecision"].as_str(),
+            Some("CHANGES_REQUESTED" | "REVIEW_REQUIRED")
+        ),
+    }
 }
 
 /// Every open pull request the user opened on `host`; `None` when `gh` couldn't say.
@@ -745,6 +752,80 @@ mod tests {
 
     fn settled(pr: &Pr) -> bool {
         matches!(pr, Pr::Open { settled: true, .. })
+    }
+
+    /// Backlog #816: a green PR GitHub won't merge yet, a draft or one whose required
+    /// review isn't given, is no move of the user's: not from its agent's own pull
+    /// request or wrap-up, nor as one left in review. A review only asked for is no
+    /// reason to wait.
+    #[tokio::test]
+    async fn a_merge_github_refuses_isnt_in_needs_you() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-816-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (r, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(dir.clone()),
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            ..Default::default()
+        };
+        let s = crate::session::Session::spawn(5, spec, &r.host).unwrap();
+        r.sessions.locked().insert(5, s.clone());
+        s.hook(
+            "claude",
+            1,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}),
+        );
+        s.hook("claude", 1, json!({"hook_event_name": "Stop"}));
+        let root = valkyrie_context::project::root(&dir);
+        let asked = json!({"nodes": [{"requestedReviewer": {"login": "ann"}}]});
+        let none = Vec::<String>::new();
+        let merge = vec!["merge PR #7".to_owned()];
+        for (node, want) in [
+            (json!({}), &merge),
+            (json!({"isDraft": true}), &none),
+            (json!({"reviewDecision": "REVIEW_REQUIRED"}), &none),
+            (json!({"reviewDecision": "CHANGES_REQUESTED"}), &none),
+            (json!({"reviewRequests": asked}), &merge),
+            (json!({"reviewDecision": "APPROVED"}), &merge),
+        ] {
+            let mut found = answers(&[(URL, "fix")]);
+            found.get_mut(GITHUB).unwrap().as_mut().unwrap().found[0].approval = approval(&node);
+            {
+                let mut w = r.watching.locked();
+                w.begin();
+                w.mine.searched(HashMap::new(), found, Duration::ZERO);
+                w.saw(URL, root.clone(), None, Some("fix".into()), &open(URL), 100);
+            }
+            let moves = || {
+                r.reclassify(&s);
+                let moves = r.compute_moves().into_iter().map(|m| m.text);
+                moves.collect::<Vec<_>>()
+            };
+            s.saw_pr(crate::lifecycle::seen(&open(URL)).unwrap());
+            s.set_wrap(None);
+            assert_eq!(moves(), *want, "its own, {node}");
+            s.set_wrap(Some(valkyrie_proto::Wrap {
+                you: merge.clone(),
+                ..Default::default()
+            }));
+            assert_eq!(moves(), *want, "wrapped up, {node}");
+            s.set_wrap(None);
+            s.saw_waiting_pr(crate::lifecycle::seen(&open(URL)).unwrap());
+            assert_eq!(moves(), *want, "left in review, {node}");
+        }
+        s.kill();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

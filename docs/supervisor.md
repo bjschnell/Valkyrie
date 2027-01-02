@@ -49,7 +49,9 @@ with an open backlog item or a live agent session, whether or not an item or a
 session is on it. Other people's and bots' aren't listed. For each one you see:
 
 - its review: draft, waiting for review (and from whom), changes requested,
-  approved, or no review needed;
+  approved, or no review needed. A green one GitHub won't merge yet, a draft or one
+  whose required review isn't given, shows as waiting in Flow and stays out of Needs
+  you. A review you asked for where the repository requires none doesn't hold it;
 - its checks: how many are done of how many, and since when. Commit statuses
   count. GitHub lists a job that waits for another only once that one is done, so
   the total can grow.
